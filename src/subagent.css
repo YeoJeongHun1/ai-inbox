@@ -1,0 +1,120 @@
+/* 하위 에이전트 화면(요청 카드 하위 줄 · 입력칸 위 알약 · 승인 카드 요청자 줄) — App.css 와 나눠 둔다(같은 토큰만 쓴다) */
+
+.sub-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sub-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 2px 0;
+}
+.sub-rows li.sub-nested {
+  padding-left: 16px;
+}
+.sub-glyph {
+  flex: none;
+  min-width: 3.2em;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: center;
+  border-radius: var(--r-sm);
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  color: var(--ink-3);
+}
+.sub-glyph.g-running {
+  color: var(--live-ink);
+  border-color: var(--live);
+  background: var(--live-bg);
+}
+.sub-glyph.g-waiting {
+  color: var(--attn-ink);
+  border-color: var(--attn);
+}
+.sub-glyph.g-failed,
+.sub-glyph.g-stopped {
+  color: var(--danger-ink);
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+}
+.sub-glyph.g-unknown {
+  border-style: dashed;
+}
+.sub-result {
+  flex-basis: 100%;
+  padding-left: calc(3.2em + 14px);
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+
+/* 입력칸 위 개수 알약 */
+.sub-pill-row {
+  display: flex;
+  padding: 0 16px 4px;
+}
+.sub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sub-pill .sub-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+}
+.sub-pill.waiting .sub-dot {
+  background: var(--attn);
+}
+
+/* 승인 카드 요청자 줄 */
+.pc-requester {
+  color: var(--ink-2);
+}
+
+/* 입력칸 옆 모드·모델·effort 칩 */
+.ctl-chips {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ctl-chip {
+  height: 24px;
+  max-width: 11em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ctl-chip:hover {
+  border-color: var(--line-strong);
+}
+.ctl-chip.waiting {
+  border-style: dashed;
+  color: var(--attn-ink);
+}
+.ctl-when {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}

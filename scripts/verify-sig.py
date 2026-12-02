@@ -78,9 +78,18 @@ def minisign_lines(text):
     return text.decode().strip().split("\n")
 
 
+def signed_version(trusted):
+    """신뢰 주석(`timestamp:…\\tfile:…\\tversion:…`)의 판 — 없으면 None(업데이터와 같은 읽기)"""
+    for field in trusted.split("\t"):
+        if field.startswith("version:"):
+            return field[len("version:"):]
+    return None
+
+
 def main():
     pkg, sigf, conf = sys.argv[1:4]
-    pub_text = base64.b64decode(json.load(open(conf))["plugins"]["updater"]["pubkey"])
+    conf_doc = json.load(open(conf))
+    pub_text = base64.b64decode(conf_doc["plugins"]["updater"]["pubkey"])
     pk = base64.b64decode(minisign_lines(pub_text)[1])
     pk_id, pk_key = pk[2:10], pk[10:42]
     sg_lines = minisign_lines(base64.b64decode(open(sigf).read().strip()))
@@ -95,7 +104,15 @@ def main():
     trusted = sg_lines[2].split("trusted comment: ", 1)[1].encode()
     if not verify(pk_key, sig + trusted, base64.b64decode(sg_lines[3])):
         sys.exit("서명 실패: 전역 서명이 맞지 않습니다")
-    print(f"서명 검증 통과 (키 ID {pk_id[::-1].hex().upper()}, {len(data)} 바이트)")
+    # 앱이 requireSignedVersion 을 켰으면(0.12.0~) 신뢰 주석에 판이 있어야 하고, 그 판이 이 빌드의 판이어야 받는다
+    signed = signed_version(trusted.decode())
+    want = conf_doc.get("version")
+    if signed is None and conf_doc["plugins"]["updater"].get("requireSignedVersion"):
+        sys.exit("서명 실패: 신뢰 주석에 판(version:)이 없습니다 — requireSignedVersion 을 켠 앱이 받지 않습니다")
+    if signed is not None and want and signed.lstrip("v") != want:
+        sys.exit(f"서명 실패: 서명된 판 {signed} 과 빌드 판 {want} 이 다릅니다")
+    print(f"서명 검증 통과 (키 ID {pk_id[::-1].hex().upper()}, {len(data)} 바이트, 판 {signed or '없음'})")
 
 
-main()
+if __name__ == "__main__":
+    main()

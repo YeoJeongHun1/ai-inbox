@@ -33,3 +33,6 @@ src-tauri/.cargo/
 *.pem
 *.sqlite*
 .claude/
+
+# 생성물 — 로컬 릴리스 절차가 만들어 자산으로 첨부한다(scripts/gen-third-party.py)
+/THIRD-PARTY-NOTICES.md

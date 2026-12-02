@@ -17,8 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{db, llm, text, time};
 
-/// 하루 호출 상한 — 구독 사용량이 새지 않게(요청 태그 제안과 함께 센다)
-pub const DAILY_CAP: i64 = llm::DAILY_CAP;
 /// 모델 한 번의 제한 시간
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
 /// 모델에 넘기는 발췌 묶음의 글자 상한
@@ -47,7 +45,11 @@ pub struct Status {
     /// 쓰게 될 모델 이름(공급자가 없으면 빈 문자열)
     pub model: String,
     pub calls_today: i64,
-    pub daily_cap: i64,
+    /// 하루 호출 상한(요청 태그 제안과 함께 센다) — null 이면 제한 없음(`llm::daily_cap`)
+    pub daily_cap: Option<i64>,
+    /// 하루 상한의 기본값 · 정할 수 있는 최댓값(설정 화면)
+    pub cap_default: i64,
+    pub cap_max: i64,
     /// 이전 버전(0.9.x)이 저장한 API 키 파일이 남아 있나 — 더는 쓰지 않는다. 지울 수 있다
     pub legacy_key: bool,
 }
@@ -89,7 +91,9 @@ pub fn status(conn: &Connection) -> Status {
         model_codex: llm::model_of(conn, llm::Provider::Codex),
         model: active.map(|p| llm::model_of(conn, p)).unwrap_or_default(),
         calls_today: llm::calls_today(conn),
-        daily_cap: DAILY_CAP,
+        daily_cap: llm::daily_cap(conn),
+        cap_default: llm::DAILY_CAP,
+        cap_max: llm::CAP_MAX,
         legacy_key: legacy_key_path().is_file(),
     }
 }
@@ -105,6 +109,8 @@ pub fn set(conn: &Connection, key: &str, value: &str) -> R<()> {
             db::set_meta(conn, &format!("setting.history_{key}"), v).map_err(|e| e.to_string())
         }
         "provider" | "model_claude" | "model_codex" => llm::set(conn, key, value),
+        // 하루 호출 상한 — 빈 값 기본값으로 · "unlimited" 제한 없음 · 1~5,000. 이 PC 의 설정 화면(tauri 명령)에서만 온다
+        "daily_cap" => llm::store_cap(conn, llm::CAP_KEY, value),
         _ => Err(format!("알 수 없는 설정: {key}")),
     }
 }
@@ -290,7 +296,7 @@ pub fn retrieve(conn: &Connection, question: &str, today: NaiveDate, filter: Opt
                     name,
                     project: crate::api::project_name(&dir),
                     ended: cleared.and(state),
-                    prompt: text::clip(&text::split_quote(&prompt).1, 400),
+                    prompt: text::clip(text::split_quote(&prompt).1, 400),
                     result: text::clip(if !response.is_empty() { &response } else { &summary }, 700),
                     score: 0.0,
                 },

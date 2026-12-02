@@ -1,0 +1,397 @@
+/* 작업 폴더 git 창 — 왼쪽 목록·커밋·워크트리, 오른쪽 diff(요청별 변경 보기의 파일 화면을 그대로 쓴다) */
+/* 창 폭 — 뷰포트를 따라 넓힌다(상한 1100px · 양옆 24px). App.css 가 diff.css 뒤에 실려 .modal 의 640px 가
+   .df-dialog 폭을 이기므로 두 클래스로 덮는다. 최소 창 폭(880px)에서도 아래 두 칸 배치(760px 이하에서만 한 칸)가 남는다 */
+.modal.git-dialog {
+  width: min(1100px, calc(100vw - 48px));
+}
+.git-dialog .modal-head {
+  gap: 6px;
+}
+.git-body {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) 1fr;
+  gap: 14px;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+  padding: 12px 0 0;
+}
+.git-side,
+.git-main {
+  min-height: 0;
+  overflow-y: auto;
+}
+.git-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+/* 넘치면 줄이지 말고 칸 전체가 스크롤한다 — 줄어들게 두면 overflow 가 있는 바뀐 파일 목록(.git-files)만
+   최소 높이 0 이 되어 테두리(3px)로 눌린다(워크트리 칸을 펴면 그렇게 됐다) */
+.git-side > * {
+  flex-shrink: 0;
+}
+@media (max-width: 760px) {
+  .git-body {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .git-side,
+  .git-main {
+    overflow: visible;
+  }
+}
+.git-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.git-repo {
+  font-weight: 700;
+  color: var(--ink);
+}
+.git-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.git-ab,
+.git-up {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.git-pill {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--tint);
+  color: var(--ink-2);
+  font-size: var(--fs-badge, 11px);
+  line-height: 18px;
+  white-space: nowrap;
+}
+.git-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+.git-note.quiet {
+  color: var(--ink-3);
+}
+.git-note.warn {
+  color: var(--attn-ink);
+  background: var(--attn-bg);
+  border: 1px solid var(--attn-line);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+}
+.git-note.err {
+  color: var(--danger-ink);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+}
+.git-note.ok {
+  color: var(--live-ink);
+  background: var(--live-bg);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+}
+.git-note svg {
+  vertical-align: -2px;
+}
+.git-note .text-btn {
+  display: inline;
+  padding: 0 4px;
+  font-size: 12px;
+}
+.git-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.git-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  border-top: 1px solid var(--line);
+}
+.git-file:first-child {
+  border-top: 0;
+}
+.git-file.on {
+  background: var(--sel-bg, var(--tint));
+}
+.git-file input {
+  flex: none;
+  margin: 0;
+}
+.git-file-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.git-file-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.git-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.git-mark {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-family: var(--mono);
+  font-weight: 700;
+}
+/* 종류 글자는 의미색의 글자 토큰(-ink) — 채움 토큰(--live·--danger·--attn·--accent)은 흰 글자를 얹는 바탕이라 다크 종이 위 3:1 남짓이다 */
+.git-mark.k-added,
+.git-mark.k-untracked {
+  color: var(--live-ink);
+}
+.git-mark.k-deleted {
+  color: var(--danger-ink);
+}
+.git-mark.k-modified {
+  color: var(--unread-ink);
+}
+.git-mark.k-conflict {
+  color: var(--attn-ink);
+}
+.git-listing {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.git-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* 커밋 칸 */
+.git-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.git-commit textarea {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-field, var(--r-sm));
+  background: var(--input, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.git-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.git-row .grow {
+  flex: 1;
+}
+.git-why {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+/* 확인 창·실패 패널 */
+.git-confirm,
+.git-fail {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md, var(--r-sm));
+  padding: 10px 12px;
+  background: var(--bg-soft, var(--paper));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.git-fail {
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+}
+.git-confirm h3,
+.git-fail h3 {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.git-fail h3 {
+  color: var(--danger-ink);
+}
+.git-fail h3 .icon-btn {
+  margin-left: auto;
+}
+.git-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+.git-kv dt {
+  color: var(--ink-3);
+}
+.git-kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.git-kv code,
+.git-out {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.git-out {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--code-bg);
+  color: var(--ink); /* --code 는 코드 칸 바탕 토큰이다 — 글자색으로 쓰면 바탕과 같은 색이 된다 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.git-msg {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.git-picked {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+/* 워크트리 */
+.git-wt {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.git-wt summary {
+  cursor: pointer;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.git-wt-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.git-wt-item {
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.git-wt-item .git-path {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.git-wt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.git-wt-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.git-wt-form input {
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-field, var(--r-sm));
+  background: var(--input, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.git-wt-where {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.git-dialog {
+  position: relative;
+}
+.git-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--scrim);
+  border-radius: inherit;
+}
+.git-overlay .git-confirm {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  background: var(--paper);
+  box-shadow: var(--shadow-pop);
+}
+.git-go {
+  background: var(--brand);
+  color: var(--on-brand);
+  border-radius: var(--r-sm);
+  padding: 4px 12px;
+}
+.git-go:disabled {
+  opacity: 0.5;
+}

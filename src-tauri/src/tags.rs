@@ -112,7 +112,7 @@ pub fn nfc_hangul(s: &str) -> String {
             }
         }
         // 완성형(받침 없음) + 종성
-        if (0xAC00..=0xD7A3).contains(&cp) && (cp - 0xAC00) % 28 == 0 {
+        if (0xAC00..=0xD7A3).contains(&cp) && (cp - 0xAC00).is_multiple_of(28) {
             if let Some(&t) = it.peek() {
                 let tp = t as u32;
                 if (0x11A8..=0x11C2).contains(&tp) {
@@ -394,7 +394,7 @@ const KEY_CHARS: usize = 500;
 const MATCH_KEY_MS: i64 = 10 * 60_000;
 const MATCH_TIME_MS: i64 = 45_000;
 /// 안 이어진 훅 기록은 이만큼 두었다가 지운다
-const HINT_TTL_MS: i64 = 30 * 24 * 3600_000;
+const HINT_TTL_MS: i64 = 30 * 24 * 3_600_000;
 const MAX_HASHTAGS: usize = 5;
 const IGNORED_KEY: &str = "tags.hook_ignored";
 /// 훅이 정한 표식의 출처(`turn_tag.src`) — 0.9.0 이 백필로 붙인 자동 표식(src 없음)과 구분한다
@@ -416,7 +416,8 @@ pub fn typed_prompt(prompt_text: &str) -> String {
 
 fn typed_body(prompt_text: &str) -> String {
     let body = text::split_quote(prompt_text).1;
-    crate::attach::split_block(body).0
+    // 앱이 끝에 붙인 첨부 목록·음성 대화 참고 블록(0.13.0)은 사람이 친 말이 아니다 — 보낼 때 남긴 지문(본문만)과 맞게 뗀다(모양만 — 화면에 숨기는 데 쓰지 않는다)
+    crate::voice::split_shape(&crate::attach::split_block(body).0)
 }
 
 /// 프롬프트에 직접 쓴 `#태그`(공백 없는 한글·영문·숫자). 코드 블록·인라인 코드 안, 숫자만/색 코드 꼴, 코드 지시어(`#include` 등)는 뺀다.
@@ -660,7 +661,7 @@ fn inherited_from_previous(conn: &Connection, sid: &str, at_ms: i64) -> Vec<i64>
                AND (src != 'none' OR folder IS NOT NULL) ORDER BY at_ms DESC LIMIT 20",
         )
         .and_then(|mut st| {
-            st.query_map(params![sid, at_ms, at_ms - INHERIT_MAX_HOURS * 3600_000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            st.query_map(params![sid, at_ms, at_ms - INHERIT_MAX_HOURS * 3_600_000], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .map(|rows| rows.flatten().collect())
         })
         .unwrap_or_default();
@@ -996,7 +997,7 @@ pub fn add_rule(conn: &Connection, tag_id: i64, kind: &str, pattern: &str, sourc
     }
     let p = nfc_hangul(pattern.trim());
     let len = p.chars().count();
-    if len < 2 || len > 120 || p.chars().any(char::is_control) {
+    if !(2..=120).contains(&len) || p.chars().any(char::is_control) {
         return Err("규칙 문구는 2~120자".into());
     }
     let ok: i64 = conn.query_row("SELECT COUNT(*) FROM tag WHERE id = ?1", params![tag_id], |r| r.get(0)).map_err(e)?;
@@ -1463,7 +1464,7 @@ pub fn suggest_for_turn(conn: &Connection, turn_id: i64, tag_id: i64) -> Vec<Rul
             }
         }
     }
-    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts.sort_by_key(|x| std::cmp::Reverse(x.1));
     counts.into_iter().take(3).map(|(pattern, _, path)| RuleCandidate { kind: "path", pattern, path }).collect()
 }
 
@@ -1477,7 +1478,8 @@ pub struct AiStatus {
     pub active: Option<crate::llm::Provider>,
     pub model: String,
     pub calls_today: i64,
-    pub daily_cap: i64,
+    /// 이력 검색과 함께 쓰는 하루 상한 — null 이면 제한 없음
+    pub daily_cap: Option<i64>,
 }
 
 pub fn ai_status(conn: &Connection) -> AiStatus {
@@ -1592,8 +1594,8 @@ fn ai_suggest_with(conn: &Connection, call: &mut dyn FnMut(&str) -> R<String>) -
             .iter()
             .map(|(_, p, d)| (text::redact(text::split_quote(p).1), d.as_deref().and_then(|d| d.trim_end_matches('/').rsplit('/').next()).map(str::to_string)))
             .collect();
-        if crate::llm::calls_today(conn) >= crate::llm::DAILY_CAP {
-            return Err(format!("오늘 호출 한도({}회)에 도달했습니다", crate::llm::DAILY_CAP));
+        if let Some(e) = crate::llm::over_cap(conn) {
+            return Err(e);
         }
         let prompt = build_ai_prompt(&tag_names, &items);
         let reply = call(&prompt)?;
@@ -2072,10 +2074,10 @@ mod tests {
         record_prompt(&c, &hook_prompt("s1", T0, "/w", "알파 화면을 만들어줘 자세히"));
         let (ids, src, _) = record_prompt(&c, &hook_prompt("s1", T0 + 5 * 60_000, "/w", "응 그렇게 해줘"));
         assert_eq!((ids, src), (vec![a], "inherit"), "짧은 말은 앞 요청의 태그를 이어받는다");
-        let (ids, _, _) = record_prompt(&c, &hook_prompt("s1", T0 + 20 * 3600_000, "/w", "응 그렇게 해줘"));
+        let (ids, _, _) = record_prompt(&c, &hook_prompt("s1", T0 + 20 * 3_600_000, "/w", "응 그렇게 해줘"));
         assert!(ids.is_empty(), "12시간 넘게 벌어지면 이어받지 않는다");
         // 긴 말은 신호가 없으면 이어받지 않고 미분류
-        let (ids, src, _) = record_prompt(&c, &hook_prompt("s1", T0 + 21 * 3600_000, "/w", "이 함수가 왜 이렇게 느린지 원인을 자세히 조사해서 알려 줘"));
+        let (ids, src, _) = record_prompt(&c, &hook_prompt("s1", T0 + 21 * 3_600_000, "/w", "이 함수가 왜 이렇게 느린지 원인을 자세히 조사해서 알려 줘"));
         assert_eq!((ids.len(), src), (0, "none"));
         // 다른 세션의 것은 이어받지 않는다
         let (ids, _, _) = record_prompt(&c, &hook_prompt("s9", T0 + 5 * 60_000, "/w", "응 그렇게 해줘"));
@@ -2752,6 +2754,22 @@ mod tests {
         db::set_meta(&c, &format!("history.calls.{}", chrono::Local::now().format("%Y-%m-%d")), &crate::llm::DAILY_CAP.to_string()).unwrap();
         let mut never = |_: &str| -> R<String> { panic!("상한을 넘으면 부르지 않는다") };
         assert!(ai_suggest_with(&c, &mut never).unwrap_err().contains("한도"));
+        // 설정한 한도(이력 검색과 같은 값)를 따른다: 낮추면 그 값에서 멈추고 문구에 그 값, 제한 없음이면 상한으로 멈추지 않는다
+        let calls_key = format!("history.calls.{}", chrono::Local::now().format("%Y-%m-%d"));
+        db::set_meta(&c, &calls_key, "5").unwrap();
+        crate::llm::store_cap(&c, crate::llm::CAP_KEY, "5").unwrap();
+        assert!(ai_suggest_with(&c, &mut never).unwrap_err().contains("(5회)"));
+        assert_eq!(ai_status(&c).daily_cap, Some(5));
+        db::set_meta(&c, &calls_key, "100000").unwrap();
+        crate::llm::store_cap(&c, crate::llm::CAP_KEY, crate::llm::CAP_UNLIMITED).unwrap();
+        assert_eq!(ai_status(&c).daily_cap, None);
+        let mut called = 0;
+        let mut once = |_: &str| -> R<String> {
+            called += 1;
+            Ok("{}".into())
+        };
+        ai_suggest_with(&c, &mut once).unwrap();
+        assert!(called >= 1, "제한 없음이면 상한으로 멈추지 않는다");
     }
 
     #[test]
@@ -2794,7 +2812,7 @@ mod tests {
         }
         let c = db::open(&path).unwrap();
         db::migrate(&c).unwrap();
-        assert_eq!(db::get_meta(&c, "schema_version").as_deref(), Some("14"));
+        assert_eq!(db::get_meta(&c, "schema_version").as_deref(), Some(&*db::SCHEMA_VERSION.to_string()));
         assert!(dir.join("inbox.db.bak-v11").exists(), "바꾸기 전 사본");
         let (n, starred, read): (i64, i64, String) = c.query_row("SELECT COUNT(*), MAX(starred), MAX(read_at) FROM turn", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!((n, starred, read.as_str()), (1, 1, "r"), "기존 요청·읽음·별표 보존");
@@ -2846,7 +2864,7 @@ mod tests {
         };
         let c = db::open(&path).unwrap();
         db::migrate(&c).unwrap();
-        assert_eq!(db::get_meta(&c, "schema_version").as_deref(), Some("14"));
+        assert_eq!(db::get_meta(&c, "schema_version").as_deref(), Some(&*db::SCHEMA_VERSION.to_string()));
         assert!(dir.join("inbox.db.bak-v12").exists(), "지우기 전 사본");
         let bak = db::open(&dir.join("inbox.db.bak-v12")).unwrap();
         assert_eq!(bak.query_row("SELECT COUNT(*) FROM turn_tag", [], |r| r.get::<_, i64>(0)).unwrap(), 6, "사본에는 옛 표식이 그대로");

@@ -1,5 +1,6 @@
 //! 종단간 암호 — Noise `IKpsk2_25519_ChaChaPoly_SHA256` (규격: docs/RELAY.md §2).
-//! PC 는 받는 쪽(responder)이다. 알고리즘을 새로 만들지 않고 `snow` 에 맡긴다.
+//! PC 는 받는 쪽(responder)이다. 먼저 말하는 쪽([`Initiator`] — 폰·웹 역할)은 Rust 시험 클라이언트와
+//! PC↔PC(Phase 3)가 같은 코드를 쓰도록 공개한다(`docs/relay-vectors.json` 바이트 대조). 알고리즘을 새로 만들지 않고 `snow` 에 맡긴다.
 
 use snow::{HandshakeState, TransportState};
 
@@ -9,6 +10,9 @@ pub const MODE_PAIR: u8 = 0x01;
 pub const MODE_CONNECT: u8 = 0x02;
 /// 조각 하나의 평문 크기(앞 1바이트 표지 제외)
 pub const CHUNK: usize = 60_000;
+/// 암호문 프레임 하나의 최대 크기 = 조각 + 표지 1 + 인증 태그 16
+#[allow(dead_code)]
+pub const MAX_FRAME: usize = CHUNK + 1 + 16;
 /// 합친 앱 메시지 한계
 pub const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
@@ -105,6 +109,76 @@ impl Responder {
     }
 }
 
+/// 먼저 말하는 쪽(initiator) 핸드셰이크 — 폰·웹이 하는 일(RELAY.md §2)을 Rust 로. 첫 메시지 페이로드는 비운다.
+/// PC 앱 자신은 받는 쪽이라 지금은 시험 클라이언트만 쓴다(PC↔PC 는 Phase 3).
+#[allow(dead_code)]
+pub struct Initiator {
+    hs: HandshakeState,
+    mode: u8,
+    pid: [u8; 16],
+}
+
+#[allow(dead_code)]
+impl Initiator {
+    pub fn new(local_private: &[u8; 32], remote_public: &[u8; 32], psk: &[u8; 32], mode: u8, pid: &[u8; 16]) -> Result<Self, String> {
+        Self::build(local_private, remote_public, psk, mode, pid, None)
+    }
+
+    fn build(local_private: &[u8; 32], remote_public: &[u8; 32], psk: &[u8; 32], mode: u8, pid: &[u8; 16], eph: Option<&[u8; 32]>) -> Result<Self, String> {
+        let pro = prologue(mode, pid);
+        let mut b = snow::Builder::new(NOISE_PARAMS.parse().map_err(|e| format!("{e:?}"))?)
+            .local_private_key(local_private)
+            .remote_public_key(remote_public)
+            .psk(2, psk)
+            .prologue(&pro);
+        if let Some(e) = eph {
+            b = b.fixed_ephemeral_key_for_testing_only(e);
+        }
+        Ok(Self { hs: b.build_initiator().map_err(|e| e.to_string())?, mode, pid: *pid })
+    }
+
+    /// 시험 전용 — 기준값 대조에 고정 임시키를 쓴다.
+    #[cfg(test)]
+    pub(crate) fn with_ephemeral(local_private: &[u8; 32], remote_public: &[u8; 32], psk: &[u8; 32], mode: u8, pid: &[u8; 16], eph: &[u8; 32]) -> Result<Self, String> {
+        Self::build(local_private, remote_public, psk, mode, pid, Some(eph))
+    }
+
+    /// Noise 첫 메시지(페이로드 비움)
+    pub fn first(&mut self) -> Result<Vec<u8>, String> {
+        let mut out = vec![0u8; 1024];
+        let n = self.hs.write_message(&[], &mut out).map_err(|e| e.to_string())?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    /// 통로의 첫 프레임 = `mode ‖ pid ‖ msg1` (RELAY.md §2)
+    pub fn first_frame(&mut self) -> Result<Vec<u8>, String> {
+        let m1 = self.first()?;
+        let mut v = Vec::with_capacity(17 + m1.len());
+        v.push(self.mode);
+        v.extend_from_slice(&self.pid);
+        v.extend_from_slice(&m1);
+        Ok(v)
+    }
+
+    /// 두 번째 메시지를 읽고 통로로 넘어간다. psk·키가 다르면 여기서 실패한다.
+    pub fn finish(self, msg2: &[u8]) -> Result<Session, String> {
+        self.finish_with_hash(msg2).map(|(s, _)| s)
+    }
+
+    /// `finish` + 핸드셰이크 해시(페어링 확인 코드용)
+    pub fn finish_with_hash(mut self, msg2: &[u8]) -> Result<(Session, [u8; 32]), String> {
+        let mut buf = vec![0u8; 1024];
+        let n = self.hs.read_message(msg2, &mut buf).map_err(|_| "handshake".to_string())?;
+        if n != 0 {
+            return Err("handshake payload".into());
+        }
+        let mut h = [0u8; 32];
+        h.copy_from_slice(self.hs.get_handshake_hash());
+        Ok((Session::new(self.hs.into_transport_mode().map_err(|e| e.to_string())?), h))
+    }
+}
+
 /// 페어링 확인 코드: 양쪽 화면에 같은 6자리가 떠야 한다(QR 문자열이 새어 남이 먼저 끼어들어도 사용자가 알아챈다).
 /// code = u32_be(SHA-256("conoti-ai-sas/1" ‖ h)[0..4]) % 1_000_000 → "123 456"
 pub fn sas(handshake_hash: &[u8; 32]) -> String {
@@ -131,11 +205,20 @@ impl Session {
 
     /// 앱 메시지 하나 → 암호문 프레임 여러 개
     pub fn seal(&mut self, msg: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        self.seal_chunked(msg, CHUNK)
+    }
+
+    /// 조각 크기를 정해 봉인 — 직접 통로에서 상대 `max-message-size` 가 작을 때만 16,000B 로(설계 §7-4).
+    /// 받는 쪽은 조각 크기와 무관하다. `chunk` 는 1..=[`CHUNK`].
+    pub fn seal_chunked(&mut self, msg: &[u8], chunk: usize) -> Result<Vec<Vec<u8>>, String> {
         if msg.len() > MAX_MESSAGE {
             return Err("message too large".into());
         }
+        if chunk == 0 || chunk > CHUNK {
+            return Err("chunk size".into());
+        }
         let mut frames = Vec::new();
-        let mut chunks: Vec<&[u8]> = msg.chunks(CHUNK).collect();
+        let mut chunks: Vec<&[u8]> = msg.chunks(chunk).collect();
         if chunks.is_empty() {
             chunks.push(&[]);
         }
@@ -292,6 +375,129 @@ pub(crate) mod tests {
         let mut ini = TestInitiator::new(&phone.private, &desk.public, &key(1), MODE_PAIR, &pid, None);
         let m1 = ini.first();
         assert!(Responder::new(&desk.private, &key(1), MODE_CONNECT, &pid).unwrap().respond(&m1).is_err());
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    fn arr<const N: usize>(v: &[u8]) -> [u8; N] {
+        v.try_into().unwrap()
+    }
+
+    /// 공개 Initiator 가 기준값(`docs/relay-vectors.json` — 폰이 바이트 단위로 대조하는 파일)과 같은 바이트를 낸다.
+    /// 파일 자체가 바뀌면(바이트 불변 위반) 이 시험이 아니라 아래 해시 시험이 깨진다.
+    #[test]
+    fn initiator_matches_relay_vectors() {
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../../docs/relay-vectors.json")).unwrap();
+        let h = |k: &str| unhex(v[k].as_str().unwrap());
+        assert_eq!(v["protocol"], NOISE_PARAMS);
+        let pid: [u8; 16] = arr(&h("pid_hex"));
+        assert_eq!(prologue(MODE_CONNECT, &pid), h("prologue_hex"));
+        let mut ini = Initiator::with_ephemeral(
+            &arr(&h("phone_static_private_hex")),
+            &arr(&h("desktop_static_public_hex")),
+            &arr(&h("psk_hex")),
+            MODE_CONNECT,
+            &pid,
+            &arr(&h("phone_ephemeral_private_hex")),
+        )
+        .unwrap();
+        let f = ini.first_frame().unwrap();
+        assert_eq!(f[0], MODE_CONNECT);
+        assert_eq!(&f[1..17], &pid);
+        assert_eq!(f[17..], h("msg1_hex")[..], "msg1 바이트");
+        // PC(Responder)가 같은 임시키로 같은 msg2 를 낸다
+        let (remote, m2, mut ds) = Responder::build(&arr(&h("desktop_static_private_hex")), &arr(&h("psk_hex")), MODE_CONNECT, &pid, Some(&arr(&h("desktop_ephemeral_private_hex"))))
+            .unwrap()
+            .respond(&f[17..])
+            .unwrap();
+        assert_eq!(remote.to_vec(), h("phone_static_public_hex"));
+        assert_eq!(m2, h("msg2_hex"), "msg2 바이트");
+        let mut s = ini.finish(&m2).unwrap();
+        let p2d = &v["phone_to_desktop"][0];
+        let frames = s.seal(p2d["plain"].as_str().unwrap().as_bytes()).unwrap();
+        let want: Vec<Vec<u8>> = p2d["frames_hex"].as_array().unwrap().iter().map(|f| unhex(f.as_str().unwrap())).collect();
+        assert_eq!(frames, want, "폰→PC 암호문 바이트");
+        assert_eq!(ds.open(&frames[0]).unwrap().unwrap(), p2d["plain"].as_str().unwrap().as_bytes());
+        let d2p = v["desktop_to_phone"].as_array().unwrap();
+        let mut got = None;
+        for f in d2p[0]["frames_hex"].as_array().unwrap() {
+            got = s.open(&unhex(f.as_str().unwrap())).unwrap();
+        }
+        assert_eq!(got.unwrap(), d2p[0]["plain"].as_str().unwrap().as_bytes());
+        let mut got = None;
+        for f in d2p[1]["frames_hex"].as_array().unwrap() {
+            got = s.open(&unhex(f.as_str().unwrap())).unwrap();
+        }
+        let big: Vec<u8> = (0..70_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        assert_eq!(got.unwrap(), big);
+        // 페어링 모드 확인 코드
+        let ps = &v["pair_sas"];
+        let zero = [0u8; 16];
+        let mut pini = Initiator::with_ephemeral(&arr(&h("phone_static_private_hex")), &arr(&h("desktop_static_public_hex")), &arr(&h("psk_hex")), MODE_PAIR, &zero, &arr(&h("phone_ephemeral_private_hex"))).unwrap();
+        assert_eq!(pini.first().unwrap(), unhex(ps["msg1_hex"].as_str().unwrap()));
+        let (_, hh) = pini.finish_with_hash(&unhex(ps["msg2_hex"].as_str().unwrap())).unwrap();
+        assert_eq!(hh.to_vec(), unhex(ps["handshake_hash_hex"].as_str().unwrap()));
+        assert_eq!(sas(&hh), ps["code"].as_str().unwrap());
+    }
+
+    /// `docs/relay-vectors.json` 바이트 불변 — 폰 구현이 대조하는 파일이다(내용이 바뀌면 이 값부터 바꾸게 된다).
+    #[test]
+    fn relay_vectors_file_unchanged() {
+        use sha2::{Digest, Sha256};
+        // Windows CI 체크아웃의 줄바꿈 변환(CRLF)은 내용 변경이 아니므로 LF 로 맞춰 센다
+        let raw = include_str!("../../../docs/relay-vectors.json").replace("\r\n", "\n");
+        assert_eq!(hex(&Sha256::digest(raw.as_bytes())), RELAY_VECTORS_SHA256, "relay-vectors.json 이 바뀌었다 — 폰과의 바이트 대조가 깨진다");
+    }
+
+    /// 0.8.0 부터 그대로인 `docs/relay-vectors.json` 의 SHA-256
+    const RELAY_VECTORS_SHA256: &str = "2a56b4fbd07ba170755ec91b87fdc9a13cf5f7219a4d3a4e6e185c2b40e0dfdf";
+
+    /// 공개 Initiator 와 시험용 TestInitiator 가 같은 바이트(같은 키·임시키)
+    #[test]
+    fn initiator_equals_test_initiator() {
+        let desk = generate_keypair().unwrap();
+        let phone = generate_keypair().unwrap();
+        let (psk, pid, eph) = (key(5), [9u8; 16], key(0x33));
+        let mut a = Initiator::with_ephemeral(&phone.private, &desk.public, &psk, MODE_CONNECT, &pid, &eph).unwrap();
+        let mut b = TestInitiator::new(&phone.private, &desk.public, &psk, MODE_CONNECT, &pid, Some(&eph));
+        let (ma, mb) = (a.first().unwrap(), b.first());
+        assert_eq!(ma, mb);
+        let (_, m2, mut ds) = Responder::new(&desk.private, &psk, MODE_CONNECT, &pid).unwrap().respond(&ma).unwrap();
+        let mut sa = a.finish(&m2).unwrap();
+        let mut sb = b.finish(&m2).unwrap();
+        assert_eq!(sa.seal(b"{}").unwrap(), sb.seal(b"{}").unwrap());
+        let back = ds.seal(b"ok").unwrap();
+        assert_eq!(sa.open(&back[0]).unwrap().unwrap(), b"ok");
+        // 다른 psk 면 두 번째 메시지에서 실패
+        let mut c = Initiator::new(&phone.private, &desk.public, &key(6), MODE_CONNECT, &pid).unwrap();
+        let (_, m2, _) = Responder::new(&desk.private, &psk, MODE_CONNECT, &pid).unwrap().respond(&c.first().unwrap()).unwrap();
+        assert!(c.finish(&m2).is_err());
+    }
+
+    /// 조각 16,000B 봉인도 받는 쪽은 그대로 연다(크기만 다르다) · 프레임 크기 한도
+    #[test]
+    fn seal_chunked_small_frames_open_the_same() {
+        let desk = generate_keypair().unwrap();
+        let phone = generate_keypair().unwrap();
+        let mut ini = Initiator::new(&phone.private, &desk.public, &key(1), MODE_CONNECT, &[1u8; 16]).unwrap();
+        let (_, m2, mut ds) = Responder::new(&desk.private, &key(1), MODE_CONNECT, &[1u8; 16]).unwrap().respond(&ini.first().unwrap()).unwrap();
+        let mut ps = ini.finish(&m2).unwrap();
+        let big: Vec<u8> = (0..100_000u32).map(|i| (i % 253) as u8).collect();
+        let small = ds.seal_chunked(&big, 16_000).unwrap();
+        assert_eq!(small.len(), 7);
+        assert!(small.iter().all(|f| f.len() <= 16_017));
+        let mut got = None;
+        for f in &small {
+            got = ps.open(f).unwrap();
+        }
+        assert_eq!(got.unwrap(), big);
+        let full = ds.seal(&big).unwrap();
+        assert_eq!(full.len(), 2);
+        assert!(full.iter().all(|f| f.len() <= MAX_FRAME));
+        assert_eq!(full[0].len(), MAX_FRAME);
+        assert!(ds.seal_chunked(b"x", 0).is_err() && ds.seal_chunked(b"x", CHUNK + 1).is_err());
     }
 
     /// 폰 구현이 대조할 기준값. `cargo test relay_vectors -- --ignored --nocapture`

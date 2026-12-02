@@ -1,0 +1,17 @@
+#!/bin/sh
+# Conoti AI 세션 스킬 래퍼 — 앱 실행 파일을 찾아 `session ...` 을 넘기기만 한다.
+# 앱이 설치할 때 아래 두 값을 채운다(앱 폴더가 바뀌어도 앱이 켜질 때 쓰는 cli-path 를 먼저 본다).
+DATA_DIR={{DATA_DIR}}
+FALLBACK={{EXE}}
+EXE=""
+if [ -r "$DATA_DIR/cli-path" ]; then
+  IFS= read -r EXE < "$DATA_DIR/cli-path" || true
+fi
+if [ -z "$EXE" ] || [ ! -x "$EXE" ]; then
+  EXE="$FALLBACK"
+fi
+if [ ! -x "$EXE" ]; then
+  echo '{"result":"app_missing"}'
+  exit 0
+fi
+exec "$EXE" session "$@"

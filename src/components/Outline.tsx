@@ -4,6 +4,7 @@ import { phoneReply, type OutlineRow, type TagFilter } from "../api";
 import { matchFilter } from "../tags";
 import { TagDots } from "./TagUi";
 import { clock, plainLine } from "../format";
+import { useImeEnter } from "../useImeEnter";
 
 /** 오늘은 시:분, 그 전은 월/일 시:분 — 한 세션 안에서는 날짜보다 시각이 요청을 가른다 */
 function rowTime(iso: string): string {
@@ -125,6 +126,16 @@ export const Outline = memo(function Outline({ rows, currentId, unreadOf, tagFil
   const first = Math.max(0, Math.floor(top / ROW) - OVERSCAN);
   const last = Math.min(shown.length, Math.ceil((top + height) / ROW) + OVERSCAN);
 
+  // 요청 찾기 칸: Enter = 첫 결과로 이동 · Esc = 지우기/닫기. 한글 조합을 확정하는 Enter 는 이동하지 않는다(useImeEnter)
+  const findKeys = useImeEnter<HTMLInputElement>((e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      if (query) setQuery("");
+      else onClose();
+    } else if (e.key === "Enter" && shown[0]) {
+      onPick(shown[0].id);
+    }
+  });
   return (
     <aside className="toc" aria-label="이 세션의 요청 목록">
       <header className="toc-head">
@@ -150,15 +161,7 @@ export const Outline = memo(function Outline({ rows, currentId, unreadOf, tagFil
             placeholder="요청 찾기"
             spellCheck={false}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                if (query) setQuery("");
-                else onClose();
-              } else if (e.key === "Enter" && shown[0]) {
-                onPick(shown[0].id);
-              }
-            }}
+            {...findKeys}
           />
         </label>
         <button
@@ -176,6 +179,8 @@ export const Outline = memo(function Outline({ rows, currentId, unreadOf, tagFil
         tabIndex={0}
         onScroll={(e) => setTop(e.currentTarget.scrollTop)}
         onKeyDown={(e) => {
+          // ⌘K(명령 팔레트)·⌘J 는 목록 이동이 아니다(화살표는 조합이어도 그대로)
+          if ((e.metaKey || e.ctrlKey) && (e.key === "j" || e.key === "k")) return;
           if (e.key === "ArrowDown" || e.key === "j") {
             e.preventDefault();
             move(1);

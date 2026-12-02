@@ -108,6 +108,8 @@ pub fn search_turns_tagged(conn: &Connection, query: &str, before: Option<&str>,
         .query_map(params![like, limit + 1, before], |r| {
             let raw: Option<String> = r.get(5)?;
             let (prompt, atts) = raw.as_deref().map(attach::split_block).unwrap_or_default();
+            // 붙인 음성 대화 참고 블록도(화면과 같은 규칙 — 그 노트에 저장한 블록과 같을 때만)
+            let prompt = crate::voice::split_ref(conn, &prompt).0;
             let prompt = crate::conoti::strip_inbox(&prompt).map(str::to_string).unwrap_or(prompt);
             let summary: Option<String> = r.get(6)?;
             let response: Option<String> = r.get(7)?;
@@ -190,6 +192,21 @@ fn session_rows_sql() -> String {
     )
 }
 
+/// [`session_rows_sql`] 과 같은 칸인데 요청이 하나도 없는 세션(훅만 온 것)까지 — 집계 칸은 0. 데스크톱 세션 정리 분석
+/// (`session_tidy.rs`)만 쓴다. 폰·세션 스킬(`session_cli` 의 `tidy`)은 예전 그대로 [`session_rows_sql`]
+fn session_rows_any_sql() -> String {
+    format!(
+        "SELECT * FROM (
+           SELECT s.id, {NAME_COLS}, s.hidden, s.pinned, s.live_status IS NOT NULL AS live,
+                  COALESCE(a.n, 0) AS n, a.first_at AS first_at, a.last_at AS last_at,
+                  COALESCE(a.active, 0) AS active, COALESCE(a.unread, 0) AS unread,
+                  COALESCE(s.clear_state, '') = 'keep' AS keep
+             FROM session s LEFT JOIN ({agg}) a ON a.session_id = s.id
+         ) x WHERE 1 = 1",
+        agg = agg_sql()
+    )
+}
+
 fn session_row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
     let dir: Option<String> = r.get(5)?;
     Ok(SessionRow {
@@ -242,17 +259,160 @@ pub fn sessions(conn: &Connection, query: &str, scope: &str, short: bool, idle_d
 
 /// 보관하거나(true) 목록으로 되돌린다(false). 바뀐 세션 수. 보관 시각은 "이 뒤에 온 것이면 되돌린다"의 기준이다.
 pub fn set_archived(conn: &Connection, ids: &[String], archived: bool) -> R<usize> {
-    let now = crate::time::now_iso();
+    if archived {
+        return archive_at(conn, ids, &crate::time::now_iso());
+    }
     let mut n = 0;
     for id in ids {
-        n += if archived {
-            conn.execute("UPDATE session SET hidden = 1, archived_at = ?2 WHERE id = ?1 AND hidden = 0", params![id, now])
-        } else {
-            conn.execute("UPDATE session SET hidden = 0, archived_at = NULL WHERE id = ?1 AND hidden = 1", params![id])
-        }
-        .map_err(|e| e.to_string())?;
+        n += conn
+            .execute("UPDATE session SET hidden = 0, archived_at = NULL WHERE id = ?1 AND hidden = 1", params![id])
+            .map_err(|e| e.to_string())?;
     }
     Ok(n)
+}
+
+/// 보관(보관 시각 `at` — 세션 스킬의 정리 되돌리기가 그 묶음만 골라 되돌리는 표식이다, `session_cli.rs`). 바뀐 세션 수
+pub(crate) fn archive_at(conn: &Connection, ids: &[String], at: &str) -> R<usize> {
+    let mut n = 0;
+    for id in ids {
+        n += conn
+            .execute("UPDATE session SET hidden = 1, archived_at = ?2 WHERE id = ?1 AND hidden = 0", params![id, at])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(n)
+}
+
+/// 지금 한 번에 정리해도 되는 세션 전부(`SAFE_TO_TIDY` — 반드시 답해야 할 사항은 부르는 쪽이 따로 뺀다). 세션 스킬의 정리가 쓴다
+pub(crate) fn safe_to_tidy_ids(conn: &Connection) -> R<std::collections::HashSet<String>> {
+    safe_ids_in(conn, &session_rows_sql())
+}
+
+/// [`safe_to_tidy_ids`] 와 같은 조건(`SAFE_TO_TIDY`)을 요청이 없는 세션까지 — 데스크톱 세션 정리(`session_tidy.rs`)
+pub(crate) fn safe_to_tidy_ids_any(conn: &Connection) -> R<std::collections::HashSet<String>> {
+    safe_ids_in(conn, &session_rows_any_sql())
+}
+
+fn safe_ids_in(conn: &Connection, base: &str) -> R<std::collections::HashSet<String>> {
+    let sql = format!("{base} AND {SAFE_TO_TIDY}");
+    let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let ids = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?.flatten().collect();
+    Ok(ids)
+}
+
+/// 정리하지 못하고 남긴 까닭별 수(한 세션이 여러 까닭에 들 수 있다) — 세션 스킬이 "안 읽은 결과가 있어 n개 남김"을 알리는 데 쓴다
+#[derive(Serialize, Default, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub unread: i64,
+    pub pinned: i64,
+    pub active: i64,
+    pub pending: i64,
+    pub sched: i64,
+    pub history: i64,
+    pub must: i64,
+}
+
+pub(crate) fn kept_reasons(conn: &Connection, ids: &[String], must: &std::collections::HashSet<String>) -> Kept {
+    kept_in(conn, ids, must, &session_rows_sql())
+}
+
+/// [`kept_reasons`] 를 요청이 없는 세션까지 — 데스크톱 세션 정리(`session_tidy.rs`). 걸린 세션이 많을 수 있어 요청 표 집계를
+/// 세션마다 다시 돌리지 않고 한 번 훑어 센다(셈은 [`kept_reasons`] 와 같다 — 행이 없는 id 는 세지 않는다)
+pub(crate) fn kept_reasons_any(conn: &Connection, ids: &[String], must: &std::collections::HashSet<String>) -> Kept {
+    let mut k = Kept::default();
+    let want: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if want.is_empty() {
+        return k;
+    }
+    let sql = format!(
+        "SELECT x.id, x.pinned, x.unread > 0, x.active > 0 OR x.live,
+                EXISTS (SELECT 1 FROM conoti_reply r WHERE r.session_id = x.id AND r.state IN ('confirm','delivering')),
+                EXISTS (SELECT 1 FROM schedule sc WHERE sc.session_id = x.id AND sc.state = 'active'),
+                x.keep
+           FROM ({base}) x WHERE 1 = 1",
+        base = session_rows_any_sql()
+    );
+    let Ok(mut st) = conn.prepare(&sql) else { return k };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, [r.get::<_, i64>(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?]))) else {
+        return k;
+    };
+    for (id, [pinned, unread, active, pending, sched, keep]) in rows.flatten() {
+        if !want.contains(id.as_str()) {
+            continue;
+        }
+        k.pinned += (pinned != 0) as i64;
+        k.unread += (unread != 0) as i64;
+        k.active += (active != 0) as i64;
+        k.pending += (pending != 0) as i64;
+        k.sched += (sched != 0) as i64;
+        k.history += (keep != 0) as i64;
+        k.must += must.contains(&id) as i64;
+    }
+    k
+}
+
+/// 세션 하나의 안전 조건 표시(`SAFE_TO_TIDY` 를 칸별로 나눈 것) — 데스크톱 세션 정리가 "남는 까닭"을 보이는 데 쓴다
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TidyFlags {
+    pub pinned: bool,
+    pub unread: bool,
+    /// 진행 중인 요청
+    pub active: bool,
+    /// DB 상 실행 중(`live_status`)
+    pub live: bool,
+    /// 전달 대기 말
+    pub pending: bool,
+    /// 걸린 예약
+    pub sched: bool,
+    /// /clear 뒤 이력으로 보관
+    pub history: bool,
+}
+
+/// 보관하지 않은 모든 세션(요청 없는 세션 포함)의 안전 조건 표시 — 한 번 훑는다. `SAFE_TO_TIDY` 를 통과하는 세션은 모든 칸이 거짓이다
+pub(crate) fn tidy_flags_any(conn: &Connection) -> R<std::collections::HashMap<String, TidyFlags>> {
+    let sql = format!(
+        "SELECT x.id, x.pinned, x.unread > 0, x.active > 0, x.live,
+                EXISTS (SELECT 1 FROM conoti_reply r WHERE r.session_id = x.id AND r.state IN ('confirm','delivering')),
+                EXISTS (SELECT 1 FROM schedule sc WHERE sc.session_id = x.id AND sc.state = 'active'),
+                x.keep
+           FROM ({base}) x WHERE x.hidden = 0",
+        base = session_rows_any_sql()
+    );
+    let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([], |r| {
+            let b = |k: usize| r.get::<_, i64>(k).map(|v| v != 0);
+            Ok((r.get::<_, String>(0)?, TidyFlags { pinned: b(1)?, unread: b(2)?, active: b(3)?, live: b(4)?, pending: b(5)?, sched: b(6)?, history: b(7)? }))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.flatten().collect())
+}
+
+fn kept_in(conn: &Connection, ids: &[String], must: &std::collections::HashSet<String>, base: &str) -> Kept {
+    let mut k = Kept::default();
+    let sql = format!(
+        "SELECT x.pinned, x.unread > 0, x.active > 0 OR x.live,
+                EXISTS (SELECT 1 FROM conoti_reply r WHERE r.session_id = x.id AND r.state IN ('confirm','delivering')),
+                EXISTS (SELECT 1 FROM schedule sc WHERE sc.session_id = x.id AND sc.state = 'active'),
+                x.keep
+           FROM ({base}) x WHERE 1 = 1 AND x.id = ?1"
+    );
+    let Ok(mut st) = conn.prepare(&sql) else { return k };
+    for id in ids {
+        let row = st
+            .query_row(params![id], |r| Ok([r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?]))
+            .optional()
+            .ok()
+            .flatten();
+        let Some([pinned, unread, active, pending, sched, keep]) = row else { continue };
+        k.pinned += (pinned != 0) as i64;
+        k.unread += (unread != 0) as i64;
+        k.active += (active != 0) as i64;
+        k.pending += (pending != 0) as i64;
+        k.sched += (sched != 0) as i64;
+        k.history += (keep != 0) as i64;
+        k.must += must.contains(id) as i64;
+    }
+    k
 }
 
 /// 한 번에 정리해도 되는 세션 — 목록에 있고, 이력으로 보관하지 않았고, 고정하지 않았고, 실행 중이 아니고, 진행 중·안 읽은 결과·전달 대기 말이 없는 것
@@ -260,17 +420,29 @@ const SAFE_TO_TIDY: &str = "x.hidden = 0 AND x.keep = 0 AND x.pinned = 0 AND x.l
     AND NOT EXISTS (SELECT 1 FROM conoti_reply r WHERE r.session_id = x.id AND r.state IN ('confirm','delivering'))
     AND NOT EXISTS (SELECT 1 FROM schedule sc WHERE sc.session_id = x.id AND sc.state = 'active')";
 
-/// 정리 제안: `short` 요청 1개 이하인 세션 · `idle_days` 그 기간 넘게 조용한 세션 — 한 번에 정리해도 되는 것만
+/// 정리 제안(PC): `short` 요청 1개 이하인 세션 · `idle_days` 그 기간 넘게 조용한 세션 — 한 번에 정리해도 되는 것만.
+/// 반드시 답해야 할 사항이 남은 세션은 빼낸다(답하거나 [답하지 않겠습니다]로 닫은 뒤에). 폰(`rpc::tidy`)은 [`tidy_candidates_phone`]
 pub fn tidy_candidates(conn: &Connection, short: bool, idle_days: Option<i64>) -> R<Vec<String>> {
+    tidy_candidates_with(conn, short, idle_days, true)
+}
+
+/// 폰의 정리 제안 — 예전과 같다(반드시 답해야 할 사항은 PC 만의 판단이라 폰 수치·동작을 바꾸지 않는다. 보관해도 그 항목은 PC 에 남는다)
+pub fn tidy_candidates_phone(conn: &Connection, short: bool, idle_days: Option<i64>) -> R<Vec<String>> {
+    tidy_candidates_with(conn, short, idle_days, false)
+}
+
+fn tidy_candidates_with(conn: &Connection, short: bool, idle_days: Option<i64>, skip_must: bool) -> R<Vec<String>> {
     let sql = format!(
         "{base} AND {SAFE_TO_TIDY} AND (?1 = 0 OR x.n <= 1) AND (?2 IS NULL OR x.last_at < ?2) ORDER BY x.last_at",
         base = session_rows_sql()
     );
     let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let must = if skip_must { crate::must::open_sessions(conn, chrono::Utc::now().timestamp_millis()) } else { Default::default() };
     let ids = st
         .query_map(params![short as i64, cutoff_of(idle_days)], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?
         .flatten()
+        .filter(|id: &String| !must.contains(id))
         .collect();
     Ok(ids)
 }
@@ -302,29 +474,39 @@ pub fn delete_sessions(conn: &Connection, ids: &[String]) -> R<Deleted> {
             let _ = conn.execute_batch("ROLLBACK");
         }
     }
-    let (out, orphans) = res?;
+    let (out, orphans, voice_ids) = res?;
     for (att, sent) in orphans {
         // 그 뒤로 입력창 초안에 다시 붙인 같은 이미지는 남긴다(7일 유예는 gc 가 맡는다)
         attach::delete_if_orphan_since(conn, &att, &sent);
     }
+    // 지운 세션의 음성 대화 받아쓰기 파일(행은 위 트랜잭션에서 지웠다)
+    crate::voice::remove_files(&voice_ids);
+    // 지운 대화·사유가 WAL 파일에 남지 않게
+    if !out.deleted.is_empty() {
+        crate::db::forget_wal(conn);
+    }
     Ok(out)
 }
 
-/// (지운 결과, (이미지 id, 그 이미지를 보낸 시각) — 커밋 뒤 고아면 지운다)
-fn delete_locked(conn: &Connection, ids: &[String]) -> R<(Deleted, Vec<(String, String)>)> {
+/// (지운 결과, (이미지 id, 그 이미지를 보낸 시각) — 커밋 뒤 고아면 지운다, 지운 음성 대화 노트 번호 — 커밋 뒤 받아쓰기 파일을 지운다)
+type Locked = (Deleted, Vec<(String, String)>, Vec<i64>);
+
+fn delete_locked(conn: &Connection, ids: &[String]) -> R<Locked> {
     let now = crate::time::now_iso();
     let mut out = Deleted { deleted: vec![], skipped: vec![] };
     let mut orphans: Vec<(String, String)> = Vec::new();
+    let mut voice_ids: Vec<i64> = Vec::new();
     for id in ids {
         let row: Option<(i64, String)> = conn
             .query_row(
                 &format!(
                     // 바쁨: 도는 요청 · 아직 안 넘긴 말 · 넘겼지만 그 말로 시작된 요청을 아직 못 찾은 말(3일 — link_results 가 찾는 범위)
-                    //       · 일하거나(busy) 허락을 기다리는(waiting) 프로세스
+                    //       · 걸려 있는 예약 · 앱에서 답을 기다리는 허용 확인·질문 · 일하거나(busy) 허락을 기다리는(waiting) 프로세스
                     "SELECT (SELECT COUNT(*) FROM turn WHERE session_id = s.id AND status IN ('running','background','waiting'))
                           + (SELECT COUNT(*) FROM conoti_reply WHERE session_id = s.id
                               AND (state IN ('confirm','delivering') OR (state = 'delivered' AND result_turn IS NULL AND delivered_at >= ?2)))
                           + (SELECT COUNT(*) FROM schedule WHERE session_id = s.id AND state = 'active')
+                          + (SELECT COUNT(*) FROM prompt WHERE session_id = s.id AND state IN ('waiting', 'confirm'))
                           + COALESCE(s.live_status IN ('busy','waiting'), 0),
                             {NAME_COLS}
                        FROM session s WHERE s.id = ?1"
@@ -358,6 +540,16 @@ fn delete_locked(conn: &Connection, ids: &[String]) -> R<(Deleted, Vec<(String, 
         conn.execute("DELETE FROM sched_allow WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM hook_event WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM turn_hint WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
+        // 끝난 응답 대기 기록(허용 확인·보낸 설문 답 — 기다리는 것이 있으면 위에서 이미 남겼다)
+        conn.execute("DELETE FROM prompt WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
+        // 민감 답 메아리 가림 규칙(질문 번호만) — 지운 뒤 새 활동으로 되살아난 요청은 규칙 없이 `[민감]` 답 전부를 가린다
+        conn.execute("DELETE FROM echo_rule WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
+        // 반드시 답해야 할 사항의 닫힘 기록(사유 포함)과 판정 저장 — 지운 세션의 사유가 남지 않게, 그 요청 번호를 다시 받은 다른 세션의 물음에 붙지 않게
+        conn.execute("DELETE FROM must_close WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM must_turn WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
+        // 폰이 보낸 음성 대화 받아쓰기(0.13.0) — 세션 행의 외래 키로도 지워지지만 파일 정리에 번호가 필요하다.
+        // 음성 노트는 "전달 대기 말"이 아니다(바쁨 검사에 넣지 않는다)
+        voice_ids.extend(crate::voice::delete_for_session_locked(conn, id).map_err(|e| e.to_string())?);
         // 지운 요청의 ID — 원본을 다시 읽어도, 복사본 세션에 같은 요청이 있어도 되살리지 않는다
         conn.execute(
             "INSERT INTO turn_deleted (session_id, prompt_uuid, deleted_at)
@@ -370,7 +562,7 @@ fn delete_locked(conn: &Connection, ids: &[String]) -> R<(Deleted, Vec<(String, 
         conn.execute("DELETE FROM session WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
         out.deleted.push(id.clone());
     }
-    Ok((out, orphans))
+    Ok((out, orphans, voice_ids))
 }
 
 // ── 보낸 메시지 ──────────────────────────────────────────────────────────────
@@ -418,7 +610,8 @@ pub fn messages(conn: &Connection, query: &str, device: &str, images_only: bool,
                     rid: r.get(0)?,
                     session_id: r.get(1)?,
                     session_name: if has_session { Some(name_at(r, 10)?) } else { None },
-                    text: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    // 설문 답의 민감 칸은 보이지 않는다(전달 뒤엔 DB 에서도 지운다)
+                    text: crate::prompt::mask_secrets(&r.get::<_, Option<String>>(2)?.unwrap_or_default()),
                     state: r.get(3)?,
                     note: r.get(4)?,
                     at: r.get(5)?,
@@ -450,6 +643,8 @@ pub fn delete_messages(conn: &Connection, rids: &[String]) -> R<usize> {
             .optional()
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
+        // 답 카드에서 보낸 답이 이미 전달됐으면 그 사실을 남긴다 — 기록을 지워도 카드는 "전달됨"으로
+        crate::prompt::note_delivered(conn, Some(rid));
         conn.execute("DELETE FROM reply_attachment WHERE reply_id = ?1", params![rid]).map_err(|e| e.to_string())?;
         n += conn.execute("DELETE FROM conoti_reply WHERE reply_id = ?1", params![rid]).map_err(|e| e.to_string())?;
         for id in atts {
@@ -577,21 +772,36 @@ pub struct Stats {
 /// 정리 제안의 "오래 조용한" 기준
 pub const TIDY_IDLE_DAYS: i64 = 30;
 
+/// 보관함 화면의 수(PC) — 정리 제안 수는 반드시 답해야 할 사항이 남은 세션을 뺀다(`tidy_candidates` 와 같은 조건)
 pub fn stats(conn: &Connection) -> Stats {
+    stats_with(conn, true)
+}
+
+/// 폰 `status` 의 수 — 예전과 같다(반드시 답해야 할 사항은 PC 만의 판단 · 폰 수치 불변)
+pub fn stats_phone(conn: &Connection) -> Stats {
+    stats_with(conn, false)
+}
+
+fn stats_with(conn: &Connection, skip_must: bool) -> Stats {
     let one = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, Option<i64>>(0)).optional().ok().flatten().flatten().unwrap_or(0);
     // 세션 수·정리 제안은 요청 표를 한 번만 훑어 센다(tidy_candidates 와 같은 조건)
     let safe = "s.hidden = 0 AND s.pinned = 0 AND s.live_status IS NULL AND a.active = 0 AND a.unread = 0
         AND NOT EXISTS (SELECT 1 FROM conoti_reply r WHERE r.session_id = s.id AND r.state IN ('confirm','delivering'))
         AND NOT EXISTS (SELECT 1 FROM schedule sc WHERE sc.session_id = s.id AND sc.state = 'active')";
+    // 반드시 답해야 할 사항이 남은 세션은 PC 에서 정리하지 않으므로(`tidy_candidates`) 제안 수에서도 뺀다 — 같은 한 번의 집계에서
+    // (그 세션마다 요청 표 전체를 다시 묶던 것이 세션 3,000 · 요청 9만에서 0.7초). 폰 판은 빈 목록(예전과 같은 수)
+    let must: Vec<String> = if skip_must { crate::must::open_sessions(conn, chrono::Utc::now().timestamp_millis()).into_iter().collect() } else { Vec::new() };
+    let must = serde_json::to_string(&must).unwrap_or_else(|_| "[]".into());
     let (sessions, archived, tidy_short, tidy_idle) = conn
         .query_row(
             &format!(
                 "SELECT COALESCE(SUM(s.hidden = 0), 0), COALESCE(SUM(s.hidden = 1), 0),
-                        COALESCE(SUM({safe} AND a.n <= 1), 0), COALESCE(SUM({safe} AND a.last_at < ?1), 0)
+                        COALESCE(SUM({safe} AND a.n <= 1 AND s.id NOT IN (SELECT value FROM json_each(?2))), 0),
+                        COALESCE(SUM({safe} AND a.last_at < ?1 AND s.id NOT IN (SELECT value FROM json_each(?2))), 0)
                    FROM session s JOIN ({agg}) a ON a.session_id = s.id",
                 agg = agg_sql()
             ),
-            params![cutoff_of(Some(TIDY_IDLE_DAYS))],
+            params![cutoff_of(Some(TIDY_IDLE_DAYS)), must],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
         )
         .unwrap_or((0, 0, 0, 0));

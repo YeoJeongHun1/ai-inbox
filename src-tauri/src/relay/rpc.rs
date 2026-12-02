@@ -28,6 +28,34 @@ fn visible(hidden: Option<i64>, caller: &Caller) -> bool {
 
 pub type RpcResult = Result<Value, (&'static str, String)>;
 
+/// 예약 rpc 의 거절(0.12.0~) — `.0` = 오류 코드(`err`), `.1` = 설명(`msg`) 은 예전과 같고, `.2` = 폰이 문구를 고르는 사유 코드.
+/// 사유 코드는 오류 프레임 **최상위** `reason_code` 로 나간다(있을 때만 — 없으면 프레임은 예전과 바이트까지 같다).
+/// 값은 폰이 아는 [`REASON_CODES`] 여섯 개뿐이다. 폰은 모르는 값·빈 값이면 `msg` 문구 판별로 돌아가므로 새 값을 함부로 만들지 마라.
+#[derive(Debug)]
+pub struct SchedRej(pub &'static str, pub String, pub Option<&'static str>);
+
+impl From<(&'static str, String)> for SchedRej {
+    fn from((err, msg): (&'static str, String)) -> Self {
+        SchedRej(err, msg, None)
+    }
+}
+
+impl From<SchedRej> for (&'static str, String) {
+    fn from(r: SchedRej) -> Self {
+        (r.0, r.1)
+    }
+}
+
+pub type SchedResult = Result<Value, SchedRej>;
+
+/// 예약 거절 사유 코드(규격 RELAY §4-3 · 폰 `relaySchedRejectCodes` 와 같은 목록)
+pub const REASON_CODES: [&str; 6] = ["not_owner", "limit", "not_found", "no_permission", "paused", "session_blocked"];
+
+fn rej(err: &'static str, msg: impl Into<String>, reason: &'static str) -> SchedRej {
+    debug_assert!(REASON_CODES.contains(&reason), "모르는 사유 코드 {reason}");
+    SchedRej(err, msg.into(), Some(reason))
+}
+
 fn bad(msg: &str) -> (&'static str, String) {
     ("bad_request", msg.to_string())
 }
@@ -110,7 +138,7 @@ pub fn sessions(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
         "can_schedule": caller.can_schedule,
     });
     if caller.can_manage {
-        let st = archive::stats(conn);
+        let st = archive::stats_phone(conn);
         out["archived"] = json!(st.archived);
         out["tidy_short"] = json!(st.tidy_short);
         out["tidy_idle"] = json!(st.tidy_idle);
@@ -276,16 +304,9 @@ pub fn turn(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     let d = api::get_turn_on(conn, id).map_err(|e| ("internal", e))?;
     let v = serde_json::to_value(&d).unwrap_or_default();
     let t = &v["turn"];
-    let mut md = doc::build(&v);
+    // 상한을 넘으면 절 단위로 앞쪽 우선 — 결과·응답 필요(물음·선택지)는 남기고 긴 상세부터 줄인다(끝에서 잘라 질문 절이 사라지던 것)
     const MAX_DOC: usize = 600_000;
-    if md.len() > MAX_DOC {
-        let mut cut = MAX_DOC;
-        while !md.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        md.truncate(cut);
-        md.push_str("\n\n…(문서가 길어 폰에는 앞부분만 보냈습니다. 전체는 PC 에서 보세요.)");
-    }
+    let md = doc::build_capped(&v, MAX_DOC);
     Ok(json!({
         "id": id, "sid": v["session"]["id"], "title": doc::title_of(&v), "markdown": md,
         "status": t["status"], "needs_input": t["needs_input"],
@@ -353,8 +374,24 @@ pub fn reply(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     conoti::accept_reply(conn, caller.pid, caller.can_reply, sid, turn_id, body, rid, &atts, quote).map_err(|e| ("rejected", e))
 }
 
-/// 이미지 한 장 올리기(docs/RELAY.md §4-1) — 답보다 먼저, 한 장씩
+/// 계정 기기는 중계 통로에서 첨부를 주고받지 않는다(텍스트 전용 — caps 와 무관, RELAY.md §7-7). QR 기기는 그대로
+fn relay_text_only(conn: &Connection, caller: &Caller, direct: bool) -> Result<(), (&'static str, String)> {
+    if !direct && super::grants::load(conn, caller.pid).is_some_and(|g| super::grants::relay_text_only(&g)) {
+        // 전송 쪽(`client`)이 먼저 같은 코드·문구로 거절한다 — 여기는 그 앞을 지나친 길(재전송 기억 등)의 마지막 방어선
+        return Err((super::p2p::RELAY_ATT_BLOCKED, super::p2p::RELAY_ATT_MSG.into()));
+    }
+    Ok(())
+}
+
+/// 이미지 한 장 올리기(docs/RELAY.md §4-1) — 답보다 먼저, 한 장씩. 중계 통로 기준(직접 통로는 `att_via(.., true)`)
+#[cfg_attr(not(test), allow(dead_code))] // 연결 스레드는 경로를 아는 `*_via` 를 부른다 — 이 이름은 시험·호환 기준선용
 pub fn att(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
+    att_via(conn, p, caller, false)
+}
+
+/// `direct` = 직접 통로로 온 요청(전송 쪽이 안다)
+pub fn att_via(conn: &Connection, p: &Value, caller: &Caller, direct: bool) -> RpcResult {
+    relay_text_only(conn, caller, direct)?;
     if !caller.can_reply {
         return Err(("rejected", "PC 에서 이 기기의 답 보내기를 꺼 둠".into()));
     }
@@ -378,8 +415,14 @@ fn fit(w: i64, h: i64, side: i64) -> (i64, i64) {
     ((w * side + long / 2) / long, (h * side + long / 2) / long)
 }
 
-/// 이미지 받기 — 숨기지 않은 세션의 메시지에 붙은 것만
+/// 이미지 받기 — 숨기지 않은 세션의 메시지에 붙은 것만. 중계 통로 기준(직접 통로는 `att_get_via(.., true)`)
+#[cfg_attr(not(test), allow(dead_code))] // 연결 스레드는 경로를 아는 `*_via` 를 부른다 — 이 이름은 시험·호환 기준선용
 pub fn att_get(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
+    att_get_via(conn, p, caller, false)
+}
+
+pub fn att_get_via(conn: &Connection, p: &Value, caller: &Caller, direct: bool) -> RpcResult {
+    relay_text_only(conn, caller, direct)?;
     let id = str_of(p, "id").filter(|s| attach::valid_id(s)).ok_or_else(|| bad("id"))?;
     let size = str_of(p, "size").unwrap_or("thumb");
     if !matches!(size, "thumb" | "view") {
@@ -396,8 +439,9 @@ pub fn att_get(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     Ok(json!({"id": id, "mime": mime, "w": w, "h": h, "data": base64::engine::general_purpose::STANDARD.encode(bytes)}))
 }
 
-/// 관리(바꾸기)를 받아도 되나 — 기기별 허용 + PC 의 "폰 답 받기 멈춤"(폰이 PC 에 손대는 것을 한 번에 멈추는 스위치)
-fn check_manage(conn: &Connection, caller: &Caller) -> Result<(), (&'static str, String)> {
+/// 관리(바꾸기)를 받아도 되나 — 기기별 허용 + PC 의 "폰 답 받기 멈춤"(폰이 PC 에 손대는 것을 한 번에 멈추는 스위치).
+/// 폰의 세션 정리·되돌리기(`sess_rpc` — RELAY §4-6)도 이 검사 하나를 쓴다
+pub(super) fn check_manage(conn: &Connection, caller: &Caller) -> Result<(), (&'static str, String)> {
     if !caller.can_manage {
         return Err(("rejected", MANAGE_OFF.into()));
     }
@@ -449,8 +493,8 @@ pub fn manage(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
 pub fn tidy(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     check_manage(conn, caller)?;
     let ids = match str_of(p, "kind") {
-        Some("short") => archive::tidy_candidates(conn, true, None),
-        Some("idle") => archive::tidy_candidates(conn, false, Some(archive::TIDY_IDLE_DAYS)),
+        Some("short") => archive::tidy_candidates_phone(conn, true, None),
+        Some("idle") => archive::tidy_candidates_phone(conn, false, Some(archive::TIDY_IDLE_DAYS)),
         _ => return Err(bad("kind")),
     }
     .map_err(|e| ("internal", e))?;
@@ -463,21 +507,34 @@ pub fn tidy(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
 const SCHED_OFF: &str = "PC 에서 이 기기의 예약 허용을 꺼 둠";
 
 /// 예약을 만들고 고치고 취소하고 처리해도 되나 — 기기별 예약 허용 + 답 보내기 허용 + PC 의 "폰 답 받기 멈춤"
-fn check_sched(conn: &Connection, caller: &Caller) -> Result<(), (&'static str, String)> {
+fn check_sched(conn: &Connection, caller: &Caller) -> Result<(), SchedRej> {
     if !caller.can_schedule || !caller.can_reply {
-        return Err(("rejected", SCHED_OFF.into()));
+        return Err(rej("rejected", SCHED_OFF, "no_permission"));
     }
     if conoti::flag(conn, "conoti.paused") {
-        return Err(("rejected", "PC 에서 폰 답 받기를 멈춤 — 예약도 멈춘다".into()));
+        return Err(rej("rejected", "PC 에서 폰 답 받기를 멈춤 — 예약도 멈춘다", "paused"));
     }
     Ok(())
 }
 
-fn sched_err(e: String) -> (&'static str, String) {
-    match e.strip_prefix(crate::sched::CONFLICT) {
-        Some(rest) => ("conflict", rest.to_string()),
-        None => ("rejected", e),
+/// `sched.rs` 의 오류 문구 → 폰 오류. `err`·`msg` 는 예전 그대로(충돌 표지만 떼어 `conflict`), 사유 코드는 sched.rs 가 문구를 만든 상수·표로만 되찾는다
+/// (문구 일부를 더듬어 찾지 않는다 — 세션당 상한처럼 폰의 `limit` 문구와 뜻이 다른 거절에는 코드를 달지 않는다).
+fn sched_err(e: String) -> SchedRej {
+    use crate::sched::{block_msg, DEVICE_LIMIT, NO_SESSION};
+    if let Some(rest) = e.strip_prefix(crate::sched::CONFLICT) {
+        return SchedRej("conflict", rest.to_string(), None);
     }
+    let reason = if e.starts_with(DEVICE_LIMIT) {
+        Some("limit")
+    } else if e == NO_SESSION {
+        Some("not_found")
+    } else {
+        [("paused", "paused"), ("session_blocked", "session_blocked"), ("device_off", "no_permission")]
+            .into_iter()
+            .find(|(block, _)| e == block_msg(block))
+            .map(|(_, rc)| rc)
+    };
+    SchedRej("rejected", e, reason)
 }
 
 /// `when`: `{after_min}` | `{at: "2026-10-01T00:00:00Z"[, tz]}` (절대 시각 — 폰이 자기 시간대로 풀어 보낸다) | `{local: "2026-10-01T09:00", tz}` (PC 가 그 시간대로 푼다)
@@ -497,6 +554,16 @@ fn when_of(v: Option<&Value>) -> Result<crate::sched::WhenIn, (&'static str, Str
     }
 }
 
+/// 예약을 만든 쪽의 분류(0.12.0~ `Sched.by`) — 이 PC 에서 만든 것 `desktop`, 원격 기기(코노티 앱)가 만든 것 `phone`.
+/// 불투명 분류값이다: 기기 식별자(pid)·기기 이름은 싣지 않는다(다른 기기가 만든 예약의 주인을 폰에 알리지 않는다 — `mine` 만으로 충분).
+fn sched_by(created_by: Option<&str>) -> &'static str {
+    if created_by == Some(conoti::DESKTOP) {
+        "desktop"
+    } else {
+        "phone"
+    }
+}
+
 /// 화면용 예약 항목 → 폰 규격 `Sched`
 fn sched_out(v: &Value, pid: &str) -> Value {
     let atts: Vec<Value> = v["atts"].as_array().map(|a| a.iter().map(|m| m["id"].clone()).collect()).unwrap_or_default();
@@ -513,11 +580,12 @@ fn sched_out(v: &Value, pid: &str) -> Value {
         "state": v["state"], "rev": v["rev"], "created_at": v["created_at"],
         "mine": str_of(v, "created_by") == Some(pid), "run": run,
         "perm": v["perm"], "sched_warn": v["sched_warn"],
+        "by": sched_by(str_of(v, "created_by")),
     })
 }
 
 /// 예약을 고르고 만든 쪽(`created_by` — `desktop` 또는 기기 pid)을 돌려준다. 없거나 이 기기가 볼 수 없는 세션(보관 · 기록 관리 꺼짐)의 예약이면 `not_found`(목록과 같은 규칙)
-fn sched_owner(conn: &Connection, id: &str, caller: &Caller) -> Result<String, (&'static str, String)> {
+fn sched_owner(conn: &Connection, id: &str, caller: &Caller) -> Result<String, SchedRej> {
     let row: Option<(String, Option<i64>)> = conn
         .query_row("SELECT sc.created_by, s.hidden FROM schedule sc LEFT JOIN session s ON s.id = sc.session_id WHERE sc.id = ?1", params![id], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -526,17 +594,17 @@ fn sched_owner(conn: &Connection, id: &str, caller: &Caller) -> Result<String, (
         .map_err(|e| ("internal", e.to_string()))?;
     match row {
         Some((by, hidden)) if visible(hidden, caller) => Ok(by),
-        _ => Err(("not_found", "예약이 없습니다".into())),
+        _ => Err(rej("not_found", "예약이 없습니다", "not_found")),
     }
 }
 
 const NOT_MINE: &str = "이 기기가 만든 예약만 고치거나 취소할 수 있습니다 — PC 나 다른 기기가 만든 예약은 그곳에서 고치세요";
 
 /// 고치기·취소는 **그 기기가 만든 예약(`mine`)만** — PC·다른 기기가 만든 예약을 폰이 고치면 발사 때의 기기 재검사(`device_block`)와
-/// 기기 해제 때의 회수(`cancel_device`)가 만든 쪽 기준이라 모두 비켜 간다(10-01 보안 점검). 거절은 `rejected`.
-fn check_mine(by: &str, caller: &Caller) -> Result<(), (&'static str, String)> {
+/// 기기 해제 때의 회수(`cancel_device`)가 만든 쪽 기준이라 모두 비켜 간다(10-01 보안 점검). 거절은 `rejected` + 사유 코드 `not_owner`.
+fn check_mine(by: &str, caller: &Caller) -> Result<(), SchedRej> {
     if by != caller.pid {
-        return Err(("rejected", NOT_MINE.into()));
+        return Err(rej("rejected", NOT_MINE, "not_owner"));
     }
     Ok(())
 }
@@ -545,7 +613,7 @@ fn sched_id(p: &Value) -> Result<&str, (&'static str, String)> {
     str_of(p, "id").filter(|s| s.len() <= 32 && s.starts_with("sc") && s.chars().all(|c| c.is_ascii_alphanumeric())).ok_or_else(|| bad("id"))
 }
 
-pub fn sched_add(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
+pub fn sched_add(conn: &Connection, p: &Value, caller: &Caller) -> SchedResult {
     check_sched(conn, caller)?;
     let sid = str_of(p, "sid").filter(|s| valid_sid(s)).ok_or_else(|| bad("sid"))?;
     let rid = str_of(p, "rid").filter(|r| conoti::valid_rid(r)).ok_or_else(|| bad("rid"))?;
@@ -553,26 +621,33 @@ pub fn sched_add(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     let text = match str_of(p, "text") {
         Some(t) => t,
         None if !atts.is_empty() => "",
-        None => return Err(bad("text")),
+        None => return Err(bad("text").into()),
     };
     let hidden: Option<i64> = conn.query_row("SELECT hidden FROM session WHERE id = ?1", params![sid], |r| r.get(0)).optional().map_err(|e| ("internal", e.to_string()))?;
     if !visible(hidden, caller) {
-        return Err(("not_found", "세션이 없습니다".into()));
+        return Err(rej("not_found", "세션이 없습니다", "not_found"));
     }
     // 폰 답과 같은 겹: 세션 차단·전체 멈춤·기기 허용은 이 자리에서도 본다(발사 때 한 번 더, 발사 뒤엔 이 기기의 줄로 넣기 직전에 또 한 번 — 확인 모드면 PC 확인)
-    if matches!(conoti::reply_block(conn, caller.can_reply, sid), "device_off" | "paused" | "session_blocked" | "no_session") {
-        return Err(("rejected", "이 세션은 폰에서 예약을 받을 수 없습니다(PC 에서 막아 둠)".into()));
+    let blocked = match conoti::reply_block(conn, caller.can_reply, sid) {
+        "device_off" => Some("no_permission"),
+        "paused" => Some("paused"),
+        "session_blocked" => Some("session_blocked"),
+        "no_session" => Some("not_found"),
+        _ => None,
+    };
+    if let Some(reason) = blocked {
+        return Err(rej("rejected", "이 세션은 폰에서 예약을 받을 수 없습니다(PC 에서 막아 둠)", reason));
     }
     let quote_part = str_of(p, "quote").map(str::to_string);
     let turn_id = p.get("turn_id").and_then(Value::as_i64);
     if quote_part.as_deref().is_some_and(|q| !conoti::valid_quote(q)) || (quote_part.is_some() && turn_id.is_none()) {
-        return Err(bad("quote — 'prompt'·'response' 이고 turn_id 가 있어야 합니다"));
+        return Err(bad("quote — 'prompt'·'response' 이고 turn_id 가 있어야 합니다").into());
     }
     // 이미 만든 rid 의 재전송이면 처음 결과를 돌려준다(이미지 검사보다 먼저 — 올린 기록이 지나도 같은 답)
     if !atts.is_empty() && attach::check_phone_ids(conn, caller.pid, rid, &atts).is_err() {
         let dup: i64 = conn.query_row("SELECT COUNT(*) FROM schedule WHERE created_by = ?1 AND rid = ?2", params![caller.pid, rid], |r| r.get(0)).unwrap_or(0);
         if dup == 0 {
-            return Err(bad("atts — 이 기기가 같은 rid 로 올린 이미지만 붙일 수 있습니다"));
+            return Err(bad("atts — 이 기기가 같은 rid 로 올린 이미지만 붙일 수 있습니다").into());
         }
     }
     let new = crate::sched::NewSchedule {
@@ -594,7 +669,7 @@ pub fn sched_add(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
 }
 
 /// "이 세션은 예약 안내 다시 안 보기" — `{sid, off?: bool(기본 true)}`. 예약 권한과 같은 검사
-pub fn sched_warn_off(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
+pub fn sched_warn_off(conn: &Connection, p: &Value, caller: &Caller) -> SchedResult {
     check_sched(conn, caller)?;
     let sid = str_of(p, "sid").filter(|s| valid_sid(s)).ok_or_else(|| bad("sid"))?;
     let off = p.get("off").and_then(Value::as_bool).unwrap_or(true);
@@ -629,7 +704,7 @@ pub fn sched_list(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     Ok(json!({"items": items, "active": active, "held": held, "can_schedule": caller.can_schedule}))
 }
 
-pub fn sched_edit(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
+pub fn sched_edit(conn: &Connection, p: &Value, caller: &Caller) -> SchedResult {
     check_sched(conn, caller)?;
     let id = sched_id(p)?;
     check_mine(&sched_owner(conn, id, caller)?, caller)?;
@@ -644,13 +719,13 @@ pub fn sched_edit(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     if !fresh.is_empty() {
         let rid = str_of(p, "rid").filter(|r| conoti::valid_rid(r)).ok_or_else(|| bad("rid — 새 이미지를 붙일 때 필요"))?;
         if attach::check_phone_ids(conn, caller.pid, rid, &fresh).is_err() {
-            return Err(bad("atts — 새 이미지는 이 기기가 같은 rid 로 올린 것만 붙일 수 있습니다"));
+            return Err(bad("atts — 새 이미지는 이 기기가 같은 rid 로 올린 것만 붙일 수 있습니다").into());
         }
     }
     let text = match str_of(p, "text") {
         Some(t) => t,
         None if !atts.is_empty() => "",
-        None => return Err(bad("text")),
+        None => return Err(bad("text").into()),
     };
     let edit = crate::sched::EditSchedule {
         rev,
@@ -665,7 +740,7 @@ pub fn sched_edit(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     Ok(sched_out(&v, caller.pid))
 }
 
-pub fn sched_cancel(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
+pub fn sched_cancel(conn: &Connection, p: &Value, caller: &Caller) -> SchedResult {
     check_sched(conn, caller)?;
     let id = sched_id(p)?;
     check_mine(&sched_owner(conn, id, caller)?, caller)?;
@@ -677,7 +752,7 @@ pub fn sched_cancel(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult 
 /// 누가 만든 예약이든 된다(규격 §4-3 — 못 받은 예약은 알림을 받은 폰이 처리하도록 설계됐다). 보내기는 **이 기기의 폰 답 줄**로 들어간다
 /// (`sched::act_by` → `conoti::accept_phone_send`): 누를 때와 세션에 넣기 직전에 답 보내기·예약 허용·전체 멈춤·세션 차단·이어서 실행 설정을 보고,
 /// 데스크톱 확인이면 처음부터 확인 대기, 기기를 해제하면 거둔다 — 폰이 직접 답을 보내는 것 이상의 힘이 없다. 버리기는 실행을 만들지 않는다.
-pub fn sched_act(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
+pub fn sched_act(conn: &Connection, p: &Value, caller: &Caller) -> SchedResult {
     check_sched(conn, caller)?;
     let id = sched_id(p)?;
     sched_owner(conn, id, caller)?;
@@ -762,6 +837,48 @@ pub fn tag_set(conn: &Connection, p: &Value, caller: &Caller) -> RpcResult {
     let lookup = crate::tags::lookup(conn);
     let ids: Vec<i64> = crate::tags::tags_of_turns(conn, &[turn_id]).remove(&turn_id).unwrap_or_default().iter().filter(|g| g.state != "ai" && g.state != "off").map(|g| g.id).collect();
     Ok(json!({"tags": tag_refs(&lookup, ids)}))
+}
+
+// ── 0.12.0 기기 관리·승인(RELAY.md §7 · 설계 §6-8) — caps 를 아는 새 클라이언트만 부른다 ──────────────
+// 규칙은 모두 `grants`·`approve` 에 있다. 여기서는 규격 이름으로 묶기만 한다. 연결 스레드가 메서드 이름으로 부른다.
+
+/// `hello.r` 에 더하는 선택 필드: 실효 단계·종류 확정(옛 폰은 읽지 않는다 — COMPAT (가))
+#[allow(dead_code)] // 연결 스레드·계정 연결이 부르는 인터페이스(아직 연결 전)
+pub fn hello_extra(conn: &Connection, pid: &str) -> Value {
+    match super::grants::load(conn, pid) {
+        Some(g) => json!({"level": super::grants::effective_level(conn, &g).name(), "kind_confirmed": g.kind_confirmed}),
+        None => json!({}),
+    }
+}
+
+/// `devices {}`(caps admin1) — 기기 관리 권한이 살아 있는 기기만
+#[allow(dead_code)] // 연결 스레드·계정 연결이 부르는 인터페이스(아직 연결 전)
+pub fn devices(conn: &Connection, _p: &Value, caller: &Caller) -> RpcResult {
+    super::grants::rpc_devices(conn, caller.pid, chrono::Utc::now())
+}
+
+/// `device_set {pid8, level?, revoke?}`(caps admin1) — 낮추기·해제만
+#[allow(dead_code)] // 연결 스레드·계정 연결이 부르는 인터페이스(아직 연결 전)
+pub fn device_set(conn: &Connection, shared: &super::Shared, p: &Value, caller: &Caller) -> RpcResult {
+    super::grants::rpc_device_set(conn, shared, caller.pid, p)
+}
+
+/// `offer_bind {cpk, kind?, name, want_reply?}`(caps offer2) — 방법 C 의 묶인 제안
+#[allow(dead_code)] // 연결 스레드·계정 연결이 부르는 인터페이스(아직 연결 전)
+pub fn offer_bind(conn: &Connection, shared: &super::Shared, p: &Value, caller: &Caller) -> RpcResult {
+    super::approve::offer_bind(conn, shared, caller.pid, p, std::time::Instant::now(), chrono::Utc::now())
+}
+
+/// `claim {permit}`(caps claim1) — QR 기기를 계정 기기로(PC 허용 창)
+#[allow(dead_code)] // 연결 스레드·계정 연결이 부르는 인터페이스(아직 연결 전)
+pub fn claim(conn: &Connection, shared: &super::Shared, p: &Value, caller: &Caller, permits: &dyn super::approve::PermitCheck) -> RpcResult {
+    super::approve::claim(conn, shared, caller.pid, p, permits, std::time::Instant::now())
+}
+
+/// `env_enroll {code}`(caps claim1) — PC 확인 창
+#[allow(dead_code)] // 연결 스레드·계정 연결이 부르는 인터페이스(아직 연결 전)
+pub fn env_enroll(conn: &Connection, shared: &super::Shared, p: &Value, caller: &Caller) -> RpcResult {
+    super::approve::env_enroll(conn, shared, caller.pid, p, std::time::Instant::now())
 }
 
 #[cfg(test)]
@@ -873,6 +990,27 @@ mod tests {
         assert_eq!(t[3]["prompt"], "이것도");
         assert_eq!(t[3]["quote"], json!({"seq": 2, "part": "prompt", "text": "요청 2"}));
         assert!(t[0]["quote"].is_null());
+    }
+
+    /// 계정 기기는 중계 통로에서 첨부를 주고받지 않는다(caps 와 무관) — 옛 폰·QR 기기는 그대로, 직접 통로는 된다
+    #[test]
+    fn account_devices_get_text_only_on_relay() {
+        let c = mem();
+        c.execute_batch(
+            "INSERT INTO relay_device (pid, name, phone_pub, can_reply, created_at, origin) VALUES ('acc', '계정', 'ab', 1, 'x', 'account');
+             INSERT INTO relay_device (pid, name, phone_pub, can_reply, created_at) VALUES ('qr', 'QR', 'ab', 1, 'x');",
+        )
+        .unwrap();
+        let acc = Caller { pid: "acc", can_reply: true, can_manage: true, can_schedule: false };
+        let qr = Caller { pid: "qr", can_reply: true, can_manage: true, can_schedule: false };
+        let up = json!({"rid": "rid-aaaa0001", "i": 0, "data": "AAAA"});
+        let get = json!({"id": "0".repeat(64), "size": "thumb"});
+        assert_eq!(att(&c, &up, &acc).unwrap_err().0, "relay_attachment_blocked");
+        assert_eq!(att_get(&c, &get, &acc).unwrap_err().0, "relay_attachment_blocked");
+        assert_ne!(att(&c, &up, &qr).unwrap_err().0, "relay_attachment_blocked", "QR 기기는 지금처럼(형식 오류로만 거절)");
+        assert_eq!(att_get(&c, &get, &qr).unwrap_err().0, "not_found");
+        assert_ne!(att_via(&c, &up, &acc, true).unwrap_err().0, "relay_attachment_blocked", "직접 통로");
+        assert_eq!(att_get_via(&c, &get, &acc, true).unwrap_err().0, "not_found");
     }
 
     #[test]
@@ -1417,9 +1555,11 @@ mod tests {
     fn held_pc_schedule(c: &Connection) -> String {
         let id = desktop_schedule(c, "PC 가 걸어 둔 말");
         c.execute("UPDATE schedule SET next_due_at = NULL WHERE id = ?1", params![id]).unwrap();
+        // 회차 시각은 지금 기준(한 시간 전) — 고정 날짜는 7일이 지나면 오래된 대기 회차로 거둬져 시험이 날짜에 따라 깨졌다
+        let at = crate::time::iso_from_ms(chrono::Utc::now().timestamp_millis() - 3_600_000);
         c.execute(
-            "INSERT INTO schedule_run (schedule_id, occurrence_at, created_at, state, reason, notified_at) VALUES (?1, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z', 'held', 'ended', 't')",
-            params![id],
+            "INSERT INTO schedule_run (schedule_id, occurrence_at, created_at, state, reason, notified_at) VALUES (?1, ?2, ?2, 'held', 'ended', 't')",
+            params![id, at],
         )
         .unwrap();
         id
@@ -1829,7 +1969,7 @@ mod tests {
         assert_eq!(tag_set(&c, &json!({"turn_id": t1, "add": (0..11).map(|i| format!("t{i}")).collect::<Vec<_>>()}), &m).unwrap_err().0, "bad_request");
         // 보관한 세션의 요청은 기록 관리를 허용한 기기만
         c.execute("UPDATE session SET hidden = 1 WHERE id = 'sess-0001'", []).unwrap();
-        assert_eq!(tag_set(&c, &json!({"turn_id": t1, "add": ["x"]}), &m).is_ok(), true);
+        assert!(tag_set(&c, &json!({"turn_id": t1, "add": ["x"]}), &m).is_ok());
     }
 
     #[test]

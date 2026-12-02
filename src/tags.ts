@@ -1,6 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, filterActive, type TagFilter, type TagInfo, type TagOverview, type TurnTag } from "./api";
+import { sameJson } from "./same";
+import { quiet } from "./quiet";
 
 /** 태그 목록의 앱 전체 사본 — 백엔드가 "tags-changed" 를 알릴 때마다(배치 태깅 진행 포함) 다시 받는다 */
 interface Snapshot {
@@ -14,7 +16,7 @@ let started = false;
 let timer: number | undefined;
 
 function apply(ov: TagOverview) {
-  if (snap.ov && JSON.stringify(snap.ov) === JSON.stringify(ov)) return;
+  if (snap.ov && sameJson(snap.ov, ov)) return;
   snap = { ov, byId: new Map(ov.tags.map((t) => [t.id, t])) };
   subs.forEach((f) => f());
 }
@@ -22,7 +24,7 @@ function apply(ov: TagOverview) {
 /** 바로(또는 잠깐 모아서) 다시 읽는다 */
 export function reloadTags(now = false) {
   window.clearTimeout(timer);
-  const run = () => api.tagOverview().then(apply).catch(() => {});
+  const run = () => api.tagOverview().then(apply).catch(quiet("태그 목록"));
   if (now) run();
   else timer = window.setTimeout(run, 300);
 }
@@ -42,6 +44,7 @@ export function useTags(): Snapshot {
       return () => subs.delete(f);
     },
     () => snap,
+    () => snap, // 서버 렌더(시험의 Vite SSR)에서도 같은 값
   );
 }
 

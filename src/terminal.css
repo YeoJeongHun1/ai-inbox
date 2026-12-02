@@ -1,0 +1,25 @@
+/* 터미널에서 작업 폴더 열기 — 실패 안내 띠(닫을 때까지 남는다) · 색은 토큰만(라이트·다크 함께) */
+.term-fail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 20px;
+  border-bottom: 1px solid var(--danger-line);
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  font-size: var(--fs-sub);
+  flex: none;
+}
+.term-fail-msg {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.term-fail .text-btn {
+  margin-left: auto;
+  flex: none;
+}
+.term-fail .text-btn + .text-btn {
+  margin-left: 0;
+}

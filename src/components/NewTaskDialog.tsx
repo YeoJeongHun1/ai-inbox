@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ImagePlus, X } from "lucide-react";
 import { AGENT_LABEL, api, type Agent } from "../api";
 import { kbd } from "../keys";
+import { BYPASS_WARN, isFull, modeLabel, taskChoices, taskPick } from "../sessionCtl";
 import { DraftTray, MAX_ATTS, hasFiles, imagesFromClipboard, useAttachDraft } from "./Attachments";
 
 interface Props {
@@ -31,6 +32,10 @@ export function NewTaskDialog({ onClose, onStarted, toast }: Props) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  /** 실행 옵션(선택 — 세션 제어): 빈 칸 = 설정 그대로 */
+  const [ctlMode, setCtlMode] = useState("");
+  const [ctlModel, setCtlModel] = useState("");
+  const [ctlEffort, setCtlEffort] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const att = useAttachDraft("__new_task__", toast);
@@ -59,6 +64,11 @@ export function NewTaskDialog({ onClose, onStarted, toast }: Props) {
     }
   };
   const codexMissing = agent === "codex" && codexBin === null;
+  // 에이전트를 바꾸면 그 에이전트에 없는 값은 비운다(모드·effort 목록이 다르다)
+  useEffect(() => {
+    setCtlMode("");
+    setCtlEffort("");
+  }, [agent]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose();
@@ -73,7 +83,7 @@ export function NewTaskDialog({ onClose, onStarted, toast }: Props) {
     setBusy(true);
     setErr(null);
     try {
-      const r = await api.startTask(dir, text.trim(), att.ids, agent);
+      const r = await api.startTask(dir, text.trim(), att.ids, agent, taskPick(ctlMode, ctlModel, ctlEffort));
       att.clear();
       onStarted(r.short_id, r.session_id);
     } catch (e) {
@@ -193,6 +203,47 @@ export function NewTaskDialog({ onClose, onStarted, toast }: Props) {
               멈춥니다 — 채팅 위의 "터미널에서 열기"로 열어 승인하세요.
             </p>
           )}
+          <details className="ctl-task">
+            <summary>실행 옵션 — {agent === "codex" ? "샌드박스" : "권한 모드"}·모델·effort(선택)</summary>
+            <div className="set-row wrap">
+              <select aria-label={agent === "codex" ? "샌드박스" : "권한 모드"} value={ctlMode} disabled={busy} onChange={(e) => setCtlMode(e.target.value)}>
+                <option value="">{agent === "codex" ? "샌드박스: 설정 그대로" : "권한 모드: 설정 그대로"}</option>
+                {taskChoices(agent).modes.map((m) => (
+                  <option key={m} value={m}>
+                    {modeLabel(m)} ({m})
+                  </option>
+                ))}
+              </select>
+              <input
+                aria-label="모델"
+                list={agent === "claude" ? "ctl-task-models" : undefined}
+                placeholder="모델: 설정 그대로"
+                value={ctlModel}
+                maxLength={64}
+                disabled={busy}
+                onChange={(e) => setCtlModel(e.target.value)}
+              />
+              <datalist id="ctl-task-models">
+                {taskChoices("claude").models.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+              <select aria-label="effort" value={ctlEffort} disabled={busy} onChange={(e) => setCtlEffort(e.target.value)}>
+                <option value="">effort: 설정 그대로</option>
+                {taskChoices(agent).efforts.map((x) => (
+                  <option key={x} value={x}>
+                    {x}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {isFull(ctlMode) && (
+              <p className="set-err" role="alert">
+                {BYPASS_WARN}
+              </p>
+            )}
+            <p className="set-note small">고른 값은 이 세션의 세션 설정으로 남아, 이 앱이 이 세션을 다음에 이어 실행할 때도 같이 붙습니다.</p>
+          </details>
           {err && <p className="set-err">{err}</p>}
           <div className="set-row end">
             <button className="btn" onClick={onClose} disabled={busy}>

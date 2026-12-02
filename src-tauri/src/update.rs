@@ -19,13 +19,19 @@ use crate::{db, paths, time};
 const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 
-/// CHANGELOG.md 의 `## <버전>` 절
+/// CHANGELOG.md 의 `## <버전>` 절 — 머리 뒤에 날짜 같은 덧붙임(`## 0.10.1 (2026-10-01)`)이 있어도 그 절이다
+/// (`scripts/make-latest.py` 가 짓는 `latest.json` 노트도 같은 규칙으로 고른다)
 pub fn notes_for(version: &str) -> Option<String> {
-    let head = format!("## {version}");
-    let start = CHANGELOG.lines().position(|l| l.trim() == head)?;
+    let start = CHANGELOG.lines().position(|l| is_section_head(l, version))?;
     let body: Vec<&str> = CHANGELOG.lines().skip(start + 1).take_while(|l| !l.starts_with("## ")).collect();
     let s = body.join("\n").trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+/// `## 0.12.0` 또는 `## 0.12.0 (…)` — `## 0.12.0-beta1` 같은 다른 판은 아니다
+fn is_section_head(line: &str, version: &str) -> bool {
+    let Some(rest) = line.trim().strip_prefix("## ") else { return false };
+    rest == version || rest.strip_prefix(version).is_some_and(|t| t.starts_with(' '))
 }
 
 /// a 가 b 보다 새 버전인가(형식이 틀리면 아니다)
@@ -95,6 +101,14 @@ pub fn state(app: &AppHandle) -> UpdateState {
         Some(s) if newer(&current, s) => notes_for(&current),
         _ => None,
     };
+    // 개명 이행 결과(앱 폴더 이름 · 채널 다시 등록)를 바뀐 점 첫머리에 — 업데이트 뒤 첫 실행에만
+    let whats_new = whats_new.map(|notes| {
+        let channel = crate::rename::channel_check();
+        match crate::rename::whats_new_note(meta(crate::rename::BUNDLE_META).as_deref(), &current, channel.as_ref()) {
+            Some(note) => format!("{note}\n\n{notes}"),
+            None => notes,
+        }
+    });
     let sh = app.state::<Shared>();
     let skipped = meta("update.skipped");
     let available = sh.available.lock().ok().and_then(|a| a.clone()).filter(|a| skipped.as_deref() != Some(a.version.as_str()));
@@ -126,8 +140,10 @@ pub fn skip(version: &str) {
     }
 }
 
-/// GitHub 릴리스에 새 버전이 있나 — 있으면 기억하고 화면에 알린다
-pub async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
+/// GitHub 릴리스에 새 버전이 있나 — 있으면 기억하고 화면에 알린다.
+/// 오프라인 스위치가 켜져 있으면 부르지도 기록하지도 않는다(지난 확인 시각·오류를 그대로 둔다)
+pub async fn check<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<Option<Available>, String> {
+    crate::net_gate::check()?;
     let result = async {
         let updater = app.updater().map_err(|e| e.to_string())?;
         updater.check().await.map_err(|e| e.to_string())
@@ -162,7 +178,8 @@ pub async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
 }
 
 /// 받아서 설치하고 다시 시작한다(서명이 공개키와 맞지 않으면 설치하지 않는다)
-pub async fn install(app: &AppHandle) -> Result<(), String> {
+pub async fn install<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    crate::net_gate::check()?;
     let updater = app.updater().map_err(|e| e.to_string())?;
     let update = updater.check().await.map_err(|e| e.to_string())?.ok_or("새 버전이 없습니다")?;
     let a = app.clone();
@@ -200,6 +217,15 @@ fn disk_version() -> Option<String> {
     re.captures(&s).map(|c| c[1].trim().to_string())
 }
 
+/// 자동 확인 한 회차 — 설정이 켜져 있고 오프라인 스위치가 꺼져 있을 때만 `fetch` 를 부른다(부르면 참)
+fn auto_check(enabled: bool, fetch: impl FnOnce()) -> bool {
+    if !enabled || !crate::net_gate::allowed() {
+        return false;
+    }
+    fetch();
+    true
+}
+
 pub fn spawn(app: AppHandle) {
     std::thread::Builder::new()
         .name("update".into())
@@ -219,9 +245,9 @@ pub fn spawn(app: AppHandle) {
                 }
                 if Instant::now() >= next_check {
                     next_check = Instant::now() + CHECK_EVERY;
-                    if check_enabled() {
+                    auto_check(check_enabled(), || {
                         let _ = tauri::async_runtime::block_on(check(&app));
-                    }
+                    });
                 }
                 std::thread::sleep(Duration::from_secs(60));
             }
@@ -233,6 +259,45 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use super::*;
 
+    /// 오프라인 스위치가 켜져 있으면 자동 확인이 GitHub 를 부르지 않는다(설정이 켜져 있어도) · 꺼져 있으면 지금 그대로
+    #[test]
+    fn auto_check_never_fetches_when_offline() {
+        let calls = std::cell::Cell::new(0);
+        {
+            let _off = crate::net_gate::force(true);
+            assert!(!auto_check(true, || calls.set(calls.get() + 1)));
+            assert!(!auto_check(false, || calls.set(calls.get() + 1)));
+            assert_eq!(calls.get(), 0, "오프라인 — 확인 요청 0");
+        }
+        let _on = crate::net_gate::force(false);
+        assert!(!auto_check(false, || calls.set(calls.get() + 1)), "설정을 끈 때는 지금처럼 부르지 않는다");
+        assert_eq!(calls.get(), 0);
+        assert!(auto_check(true, || calls.set(calls.get() + 1)));
+        assert_eq!(calls.get(), 1, "스위치가 꺼져 있으면 지금처럼 확인한다");
+    }
+
+    /// 오프라인 스위치가 켜져 있으면 [지금 확인]·[업데이트]도 업데이트 서버에 붙지 않는다 — 실제 업데이터 플러그인을 로컬 가짜 서버(접속 수를 센다)에
+    /// 겨눠 본다(실제 네트워크 없음). 스위치 확인을 빼면 플러그인이 가짜 서버에 붙어 접속 수가 1 이 된다
+    #[test]
+    fn manual_check_and_install_never_connect_when_offline() {
+        let server = crate::net_gate::Counter::start();
+        let port = server.addr.port();
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut updater = conf["plugins"]["updater"].clone();
+        updater["endpoints"] = json!([format!("http://127.0.0.1:{port}/latest.json")]);
+        updater["dangerousInsecureTransportProtocol"] = json!(true);
+        let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+        ctx.config_mut().plugins.0.insert("updater".into(), updater);
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_updater::Builder::new().build()).manage(Shared::default()).build(ctx).unwrap();
+        let h = app.handle().clone();
+        {
+            let _off = crate::net_gate::force(true);
+            assert_eq!(tauri::async_runtime::block_on(check(&h)).err().as_deref(), Some(crate::net_gate::NOTE));
+            assert_eq!(tauri::async_runtime::block_on(install(&h)).err().as_deref(), Some(crate::net_gate::NOTE));
+        }
+        assert_eq!(server.finish(), 0, "오프라인 — 업데이트 서버 접속 0");
+    }
+
     #[test]
     fn versions_and_notes() {
         assert!(newer("0.2.0", "0.1.0"));
@@ -243,5 +308,17 @@ mod tests {
         assert!(n.contains("실행 중인 세션"));
         assert!(!n.contains("## 0.1.0"));
         assert_eq!(notes_for("9.9.9"), None);
+    }
+
+    #[test]
+    fn section_head_may_carry_a_date_but_not_another_version() {
+        assert!(is_section_head("## 0.10.1 (2026-10-01)", "0.10.1"));
+        assert!(is_section_head("## 0.12.0", "0.12.0"));
+        assert!(!is_section_head("## 0.12.0-beta1", "0.12.0"));
+        assert!(!is_section_head("## 0.12.01", "0.12.0"));
+        assert!(!is_section_head("### 0.12.0", "0.12.0"));
+        // 지금 판의 절이 실제로 있어야 업데이트 뒤 첫 실행에 "바뀐 점"이 뜬다
+        assert!(notes_for(env!("CARGO_PKG_VERSION")).is_some_and(|n| n.contains("Conoti AI") && n.contains("이전 이름 AI Inbox")), "CHANGELOG 지금 판 절 첫머리에 개명 안내");
+        assert!(notes_for("0.10.1").is_some_and(|n| n.contains("/clear")), "날짜가 붙은 옛 절");
     }
 }

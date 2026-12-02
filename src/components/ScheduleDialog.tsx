@@ -3,6 +3,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { Clock, X } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, POLICY_LABEL, type PermInfo, type PermKind, type QuoteTarget, type SchedItem, type SchedMissed, type SchedPolicy, type SchedSettings, type SchedWhen } from "../api";
+import { quiet } from "../quiet";
 
 /** 브라우저(웹뷰)의 IANA 시간대 — 예약은 만든 곳의 시간대로 풀어 서머타임 경계를 맞춘다 */
 export function localZone(): string {
@@ -58,7 +59,7 @@ const KIND_LINE: Record<PermKind, string> = {
 /** 예약 시 권한 안내 — 전부 허용 모드가 아니면 제약과 사전 준비 방법을 알린다. 전부 허용이면 한 줄 고지만 */
 function PermPanel({ info, onOff }: { info: PermInfo; onOff: () => void }) {
   const link = (url: string, label: string) => (
-    <button type="button" className="more" onClick={() => openUrl(url).catch(() => undefined)}>
+    <button type="button" className="more" onClick={() => openUrl(url).catch(quiet("링크 열기"))}>
       {label}
     </button>
   );
@@ -80,8 +81,8 @@ function PermPanel({ info, onOff }: { info: PermInfo; onOff: () => void }) {
       </p>
       <ul className="set-note small sched-perm-list">
         <li>승인이 필요한 도구 호출을 만나면 세션이 멈춥니다. 그러면 그 예약은 처리되지 않은 채 대기하고, 10분 뒤 "승인 필요" 알림이 가며 대기 상태로 남다가 7일 뒤 만료됩니다.</li>
-        <li>AI Inbox 나 폰에서는 승인할 수 없습니다 — 그 세션의 터미널(또는 IDE)에서만 승인할 수 있습니다.</li>
-        <li>권한 모드는 세션이 시작된 뒤에도 바뀔 수 있고, AI Inbox 는 마지막으로 받은 훅의 값만 압니다. 위 안내와 실제가 다를 수 있습니다.</li>
+        <li>Conoti AI 나 폰에서는 승인할 수 없습니다 — 그 세션의 터미널(또는 IDE)에서만 승인할 수 있습니다.</li>
+        <li>권한 모드는 세션이 시작된 뒤에도 바뀔 수 있고, Conoti AI 는 마지막으로 받은 훅의 값만 압니다. 위 안내와 실제가 다를 수 있습니다.</li>
       </ul>
       <p className="set-note small">
         <strong>사전 세팅 안내</strong>
@@ -115,7 +116,7 @@ interface Props {
   toast: (m: string) => void;
 }
 
-/** 예약 전송 — 정한 시각에 이 세션에 말을 넣는다. AI Inbox 가 켜져 있는 PC 에서만 돈다 */
+/** 예약 전송 — 정한 시각에 이 세션에 말을 넣는다. Conoti AI 가 켜져 있는 PC 에서만 돈다 */
 export function ScheduleDialog({ sessionId, sessionName, text: initText, attIds: initAtts, quote, item, onClose, onDone, toast }: Props) {
   const editing = !!item;
   const [text, setText] = useState(item?.text ?? initText ?? "");
@@ -141,6 +142,12 @@ export function ScheduleDialog({ sessionId, sessionName, text: initText, attIds:
   useEffect(() => {
     if (item) setMode("at"); // 고칠 때는 정한 시각 그대로 보이게
   }, [item]);
+  // Esc 로 닫기 — 설정·기록 창과 같게(보내는 중에는 닫지 않는다)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !working && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, working]);
 
   const now = Date.now();
   const preset = useMemo(() => {
@@ -192,7 +199,7 @@ export function ScheduleDialog({ sessionId, sessionName, text: initText, attIds:
 
   return (
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal sched-dlg" role="dialog" aria-label="예약 전송">
+      <div className="modal sched-dlg" role="dialog" aria-modal="true" aria-label="예약 전송">
         <header className="modal-head">
           <h2>
             <Clock size={16} /> {editing ? "예약 고치기" : "예약해서 보내기"}
@@ -293,7 +300,7 @@ export function ScheduleDialog({ sessionId, sessionName, text: initText, attIds:
         <section className="set">
           <h3>앱이 켜져 있어야 합니다</h3>
           <p className="set-note small">
-            예약은 이 PC 의 AI Inbox 가 <strong>실행 중일 때만</strong> 전달됩니다. 앱이 꺼져 있거나 PC 가 잠들어 있으면 위의 "놓쳤다면" 설정을 따릅니다.
+            예약은 이 PC 의 Conoti AI 가 <strong>실행 중일 때만</strong> 전달됩니다. 앱이 꺼져 있거나 PC 가 잠들어 있으면 위의 "놓쳤다면" 설정을 따릅니다.
           </p>
           {autostart === false && (
             <>

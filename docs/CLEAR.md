@@ -13,6 +13,9 @@
 ## 2. 판정 규칙 (보수적: 확실할 때만 지운다)
 
 - **끝난 대화** = Claude Code 세션의 `SessionEnd(reason=clear)` (`lifecycle::on_clear`). 훅이 설치되어 있어야 감지된다. Codex 는 감지하지 않는다 → **자동 삭제 없음**(후속 과제).
+- **앱이 시작한 /clear**(0.14.0 — 세션 메뉴 [대화 비우기]·폰 `cmd_run`, `slash.rs` · RELAY §4-12)도 같은 규칙이다: 꺼진(또는 멈춘 백그라운드) 세션을 `claude -p --resume <id> /clear` 로 비우고,
+  성공하면 스트림의 `conversation_reset` 시각으로 `on_clear` + 새 세션 ID 로 `link_successor` 를 직접 부른다(훅이 없어도 표시된다). 훅이 같은 /clear 를 곧이어 보고하면 2초 안이라 두 번째는 무시된다.
+  실측(2.1.296): 이 길에서도 옛 세션 `SessionEnd(reason=clear)` → 약 0.3초 뒤 새 ID `SessionStart(source=clear)`(짝 창 15초 안), 옛 기록 파일은 그대로 남는다.
 - **삭제 예정 시각** = max(/clear 시각, 세션 마지막 활동, 대화 기록 파일 수정 시각) + max(30, `cleanupPeriodDays`)일 + **유예 7일**.
   `cleanupPeriodDays` 는 `~/.claude/settings(.local).json`·프로젝트 `.claude/settings(.local).json` 중 가장 큰 값. 더 짧게 설정돼도 30일을 쓴다(오래 기다리는 쪽이 안전). 조직 관리 설정은 읽지 않는다(한계).
 - 만료 검사(1분마다, `lifecycle::sweep`)는 아래를 **전부** 만족할 때만 지운다: 상태 `purge` · 예정 시각 지남(저장값과 재계산 둘 다) · 후속 세션(`cleared_to`) 프로세스 없음 · 자신도 실행 중 아님 · 고정·별표 없음 · 진행 중 요청·전달 대기 말 없음(`archive::delete_sessions` 가 다시 검사).
@@ -33,8 +36,8 @@
 
 ## 5. UI
 
-- 사이드바: 끝난 대화는 투명도 0.52·회색조·빗금 배경 + "끝남 · 삭제 예정 N일 후 / 이력 보관 / 처리 미정". 새 탭 **이력**(이력 보관 세션만, 전체·안 읽음·배지에서는 빠짐). 결정 대기가 있으면 "정하기" 띠.
-- 대화 화면: 끝난 대화는 본문을 흐리게(마우스를 올리면 선명) + 위 막대에서 이력으로 보관 / 삭제 예약 / 그대로 두기.
+- 사이드바: 끝난 대화도 **흐리게 하지 않는다**(0.12.0 — 처음엔 투명도 0.52·회색조·빗금이었다). 이름을 굵게(600) + 미리보기 앞 "끝남 ·"(이력 보관은 "이력 ·"), 삭제 예정일·처리 상태는 툴팁. 새 탭 **이력**(이력 보관 세션만, 전체·안 읽음·배지에서는 빠짐). 결정 대기가 있으면 "정하기" 띠.
+- 대화 화면: 본문은 그대로(흐리게 하지 않음) + 머리 아래 띠(`ended-bar`)가 끝난 대화임을 알리고 이력으로 보관 / 삭제 예약 / 그대로 두기를 고른다.
 - /clear 감지 시 토스트("정하기") → 결정 창(개별·일괄). 설정에 기본 동작·현황·정리 창.
 - 폰(RELAY): 세션 항목에 선택 필드 `ended`({cleared_at,state,purge_at,asked}) 추가(옛 폰은 무시). 폰 목록에는 이력 보관 세션도 그대로 나온다. **폰 화면 변경은 코노티 앱 쪽 후속 과제**.
 
@@ -43,9 +46,13 @@
 - 위치: 사이드바 검색줄 옆 이력 아이콘 / ⌘⇧H. Claude Code·Codex 세션에 아무것도 전달되지 않는 별도 채팅.
 - 흐름(`history.rs`): 질문 → 날짜 표현(어제·지난주·3일 전·9월 25일…)·검색어(한글 2글자 조각, BM25 비슷한 점수, 세션당 4건 상한) 로 **이 PC 안에서** 요청·결과 조각을 찾음 → 조각(요청 400자·결과 700자, 최대 16k자)만 모델에 전달 → 답 + `[n]` 인용 출처(누르면 그 대화로). 삭제된 세션은 찾지 못하고, 끝난 대화·이력 보관은 태그로 구분.
 - 음성 모드의 과거 대화 조회는 코노티 폰↔PC 중계의 `sessions`·`chat` 조회로, 이 앱은 모델을 부르지 않는다.
-- 동의·상한: 설정에서 **켜고 + 외부 전송 동의**해야만 호출(0.9.0 의 OpenAI API 동의는 넘겨받지 않고 다시 묻는다 — 저장값 `2` 만 유효). 하루 100회 상한(요청 태그 제안과 합산) · 호출마다 90초(태그 제안 60초) 제한. 동의 전에도 "모델 없이 찾기"(외부 전송 없음)는 된다.
+- 동의·상한: 설정에서 **켜고 + 외부 전송 동의**해야만 호출(0.9.0 의 OpenAI API 동의는 넘겨받지 않고 다시 묻는다 — 저장값 `2` 만 유효). 하루 호출 상한 기본 100회(요청 태그 제안과 합산 — 설정 `setting.llm_daily_cap`: 없음 = 기본 · 1~5,000 · `unlimited` 제한 없음, 잘못된 값은 저장 때 거절·읽을 때 기본값, **PC 설정 화면에서만** 바꾸고 폰 rpc 로는 못 바꾼다) · 호출마다 90초(태그 제안 60초) 제한. 동의 전에도 "모델 없이 찾기"(외부 전송 없음)는 된다.
 
 ### 모델 호출 (`llm.rs`, 0.9.2 — API 키 방식은 없앴다)
+
+부르는 곳은 셋이다: 이력 검색(`history.rs`, 사용자가 물을 때) · 태그 제안(`tags.rs`, 사용자가 누를 때) · **응답 요약**(`digest.rs`, 0.12.0 — 설정에서 켜면 끝난 응답마다 한 번).
+응답 요약은 설정의 공급자·모델을 쓰지 않고 **그 세션의 공급자**(Claude 세션 → Claude, Codex 세션 → Codex — 대화가 다른 회사로 가지 않게)의 **가장 가볍고 빠른 모델**(`llm::light_model` — Claude Code 별칭 `haiku`(CLI 가 최신 Haiku 로 푼다), Codex 는 `~/.codex/models_cache.json` 의 목록 모델 중 소개가 fast·affordable·efficient·mini … 인 것 가운데 우선순위가 가장 앞선 것, 없으면 `DEFAULT_CODEX_MODEL`)로 부른다(`llm::complete_light` — 이력 검색과 줄을 따로 선다). 격리 인자·표준입력·내부 호출 표식은 같다. 하루 기본 150회(따로 셈 — 설정 `setting.digest_daily_cap`, 규칙은 위와 같다) · 응답당 1회(`turn.digest` 의 글자 수·지문이 바뀌면 다시) · 400자 미만 · 켠 시각과 24시간 창 밖은 부르지 않는다. 실측(2026-10-03, Claude Code 2.1.287 · Codex CLI 0.159.3): `haiku` 8초 · `gpt-6-luna` 7초, 둘 다 지침대로 JSON 한 개(Claude 는 코드 울타리로 감싸 왔다 — 첫 `{`~마지막 `}` 만 읽는다).
+0.12.0 보강: **대상** — 그 회사의 기본 API 로 돈 세션만(`session.provider`: Codex `session_meta.model_provider = openai` · Claude 는 응답 줄의 `req_`/`msg_`/claude 모델 이름 표시가 `anthropic` 이고 Bedrock·Vertex·다른 꼴이 한 번도 없을 때 — `ingest::claude_api_of`, `turn.model LIKE 'claude-%'` 도 본다; 상세는 `SECURITY.md`). **끄기** — `run_pass` 가 부르기 직전마다 `enabled()` 를 다시 보고, 도는 호출은 `llm::Watch::cancel` 로 40ms 마다 확인해 프로세스 묶음째 끝낸다(`E_CANCELLED` — 실패로 남기지 않는다). **세기** — CLI 프로세스가 뜬 순간(`Watch::started`)에만. **오류** — `llm::err_kind`: 환경(로그인·한도·CLI 없음·모델 없음·옛 CLI·여러 줄 인자) → 그 공급자만 30분 쉼(설정에 이유), 일시(시간 초과·네트워크·서버·알 수 없는 종료·빈 답) → `retry`(k)로 남기고 10분 쉰 뒤 다시, 3번째면 `fail`, 형식이 틀린 답 → `fail`. **길이 단위** — `turn.digest` v2 의 `n` 은 UTF-8 바이트 수(SQLite `length(CAST(… AS BLOB))`; `length()` 는 NUL 앞까지만 세어 NUL 이 든 응답이 20초마다 다시 불리던 것). v1(글자 수)도 읽는다. **Windows** — 래퍼(`claude.cmd`)면 고정 지침을 `llm-scratch/sys-*.txt` 로(`--system-prompt-file`) 넘기고 지운다(옛 CLI 가 이 옵션을 모르면 "업데이트하세요" 환경 오류). 모델 글은 `parse_answer` 가 그림·링크·HTML 을 떼어 저장하고, 문서에는 `digest::model_text_md`(= `src/digest.ts` `modelTextMd`)로 escape 해 넣는다.
 
 각 사용자의 컴퓨터에 설치·로그인된 **구독 CLI** 로 부른다. API 키·`openai-key` 파일·`OPENAI_API_KEY` 는 더 읽지 않는다(이전 버전이 남긴 키 파일은 설정에서 지울 수 있다 — 앱이 자동으로 지우지 않는다).
 
@@ -53,7 +60,7 @@
 |---|---|---|
 | 감지 | `claude` 실행 파일(PATH·표준 설치 위치·로그인 셸) · `claude auth status --json`(`loggedIn`·`authMethod`, 이메일·조직은 읽지 않는다) | `codex` 실행 파일 · `codex login status`("Logged in using ChatGPT" / "…API key" / "Not logged in") |
 | 호출 | `claude -p --safe-mode --tools "" --no-session-persistence --output-format text --model M --system-prompt <고정 지침>` | `codex exec --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -s read-only --color never -C <빈 폴더> -m M -c model_reasoning_effort="low" -o <출력 파일> -` |
-| 기본 모델 | `claude-haiku-4-5-20251001`(저렴·빠름 — 설정에서 `sonnet` 등으로) | `gpt-6-luna`(`codex debug models` 에 있음 — 원래 요청대로 luna 우선) |
+| 기본 모델 | `claude-haiku-4-5-20251001`(저렴·빠름 — 설정에서 `sonnet` 등으로) | `gpt-6-luna`(`codex debug models` 에 있음 — luna 우선) |
 | 실측 지연(짧은 프롬프트) | 약 3.7초 | 약 5.6초 |
 
 - **선택**: 설정 "사용할 서비스" = 자동(로그인된 것 중 Claude 먼저) · Claude · Codex. 고른 쪽이 로그인되지 않았으면 다른 쪽으로 몰래 넘어가지 않는다. 둘 다 없으면 "모델 없이 찾기"만 안내. Codex 가 API 키로 로그인돼 있으면 "구독이 아니라 API 요금"이라고 경고한다.

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, FolderSearch, Trash2, X } from "lucide-react";
 import { api, type FolderSuggestion, type TagAiPending, type TagAiStatus, type TagInfo } from "../api";
+import { capUsage } from "../dailyCap";
 import { PALETTE, reloadTags, tagColor, useTags } from "../tags";
+import { quiet } from "../quiet";
 
 interface Props {
   onClose: () => void;
@@ -289,7 +291,7 @@ function AiSection({ toast, tags, onChanged }: { toast: (m: string) => void; tag
   useEffect(load, [load]);
   // 구독 CLI 감지(처음 한 번 — 결과는 앱이 기억한다)
   useEffect(() => {
-    api.historyDetect().then(() => api.tagAiStatus().then(setSt)).catch(() => {});
+    api.historyDetect().then(() => api.tagAiStatus().then(setSt)).catch(quiet("구독 CLI 감지(태그)"));
   }, []);
   if (!st) return null;
   const ready = st.enabled && st.consent && st.active !== null;
@@ -325,7 +327,7 @@ function AiSection({ toast, tags, onChanged }: { toast: (m: string) => void; tag
       <h3>미분류 요청 모델로 태깅 제안 (선택)</h3>
       <p className="set-note">
         규칙으로 못 붙인 요청을 이 컴퓨터의 <strong>구독 CLI(Claude Code 또는 Codex{st.model ? ` · ${st.model}` : ""})</strong>에 물어 태그를 제안받습니다. 기본은 꺼져 있고, 이것 없이도 모든 기능이 동작합니다. 켜고 동의한 뒤 아래 버튼을 눌렀을 때만, 요청 <strong>첫 줄 300자와 작업 폴더 이름</strong>(비밀값은 가림)과 태그 이름 목록이 그 구독 서비스의 서버로 나가고 구독 사용량이 소모됩니다. 결과 글·전체 대화는 보내지 않습니다.
-        제안은 받아들이기 전에는 표식이 아닙니다. 서비스 선택·모델·하루 호출 상한은 "대화 이력 검색"과 같습니다({st.calls_today}/{st.daily_cap}).
+        제안은 받아들이기 전에는 표식이 아닙니다. 서비스 선택·모델·하루 호출 한도는 "대화 이력 검색"과 같습니다({capUsage(st.calls_today, st.daily_cap)} — 한도는 설정에서 바꿀 수 있습니다).
       </p>
       <label className="set-line">
         <input type="checkbox" checked={st.enabled} onChange={(e) => set("enabled", e.target.checked)} /> <span>이 기능 켜기</span>

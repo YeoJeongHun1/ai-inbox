@@ -101,14 +101,15 @@ pub fn run_script(conn: &Connection) -> Value {
         shared: &shared,
         conn,
         hooks: &hooks,
-        host: "dev.conoti.app",
-        env: "dev".into(),
+        host: crate::relay::TEST_HOST,
+        env: crate::relay::TEST_ENV.into(),
         name: "PC",
         version: "t",
         id,
         chans: HashMap::new(),
         closing: Vec::new(),
         sent: VecDeque::new(),
+        watch: Watch::default(),
     };
     let mut out = serde_json::Map::new();
     let mut n = 0;

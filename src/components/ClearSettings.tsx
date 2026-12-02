@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { api, POLICY_LABEL, type ClearOverview, type CliInfo, type HistoryStatus, type SchedPolicy, type SchedSettings } from "../api";
+import { api, POLICY_LABEL, type ClearOverview, type CliInfo, type DigestProvider, type DigestStatus, type HistoryStatus, type SchedPolicy, type SchedSettings } from "../api";
 import { fullTime } from "../format";
 import { kbd } from "../keys";
 import { ClearDialog } from "./ClearDialog";
+import { DailyCap } from "./DailyCap";
+import { Note } from "./Note";
 
 /** 설정 — /clear 로 끝난 대화의 기본 처리 */
 export function ClearSection({ toast }: { toast: (m: string) => void }) {
@@ -17,10 +19,10 @@ export function ClearSection({ toast }: { toast: (m: string) => void }) {
   return (
     <section className="set">
       <h3>/clear 로 끝난 대화</h3>
-      <p className="set-note">
-        연결된 세션에서 /clear 하면 그 대화는 끝난 대화로 흐리게 표시됩니다. Claude Code 는 /clear 한 대화를 <code>/resume</code>·<code>/rewind</code> 로 되돌릴 수 있게
+      <Note>
+        연결된 세션에서 /clear 하면 그 대화는 끝난 대화가 됩니다 — 목록 미리보기 앞에 "끝남"이 붙고 대화 위에 정리 띠가 뜹니다(흐리게 하지는 않습니다). Claude Code 는 /clear 한 대화를 <code>/resume</code>·<code>/rewind</code> 로 되돌릴 수 있게
         {ov ? ` ${ov.retention_days}일` : " 30일"}(cleanupPeriodDays) 동안 두고 지웁니다. 삭제 예약한 대화는 그 기간 + 유예 {ov?.grace_days ?? 7}일이 지난 뒤에만 이 앱에서도 지워집니다.
-      </p>
+      </Note>
       <label className="set-line">
         <span>새로 /clear 된 대화는</span>
         <select
@@ -50,6 +52,10 @@ export function ClearSection({ toast }: { toast: (m: string) => void }) {
           끝난 대화 정리…
         </button>
       </div>
+      <p className="set-note small">
+        끝난 대화 정리는 /clear 로 끝난 대화만 골라 삭제 예약(기간이 지나면 이 앱의 사본을 지움)하거나 이력으로 보관합니다. 세션 목록의 같은 이름·오래된 세션을
+        보관하는 것은 아래 "세션 정리"입니다.
+      </p>
       {dialog && <ClearDialog onlyUndecided={false} onClose={() => setDialog(false)} onChanged={load} toast={toast} />}
     </section>
   );
@@ -198,10 +204,24 @@ export function HistorySection({ toast }: { toast: (m: string) => void }) {
         />
         모델로 답하기 켜기
       </label>
-      <p className="set-note small">
-        하루 {st.daily_cap}회까지 · 오늘 {st.calls_today}회 사용(요청 태그 제안과 함께 셉니다). 답이 늦거나 실패하면 자동으로 "모델 없이 찾기"로 보여 줍니다.
-      </p>
+      <p className="set-note small">답이 늦거나 실패하면 자동으로 "모델 없이 찾기"로 보여 줍니다.</p>
       </div>
+      <DailyCap
+        id="history-cap"
+        name="이력 검색·태그 제안"
+        calls={st.calls_today}
+        cap={st.daily_cap}
+        def={st.cap_default}
+        max={st.cap_max}
+        note={`요청 태그 제안과 함께 셉니다 · 기본 하루 ${st.cap_default}회, 1~${st.cap_max.toLocaleString("en-US")}회로 바꾸거나 제한 없음으로 둘 수 있습니다`}
+        busy={busy}
+        save={(v) => api.historySet("daily_cap", v)}
+        onDone={(m) => {
+          toast(m);
+          load();
+        }}
+        onError={toast}
+      />
       {st.legacy_key && (
         <div className="set-line">
           <span className="set-note small">이전 버전이 저장한 API 키 파일이 남아 있습니다 — 더는 쓰지 않으니 지워도 됩니다.</span>
@@ -210,6 +230,107 @@ export function HistorySection({ toast }: { toast: (m: string) => void }) {
           </button>
         </div>
       )}
+    </section>
+  );
+}
+
+/** 설정 — 응답 요약(가벼운 모델 · 선택 기능, 기본 꺼짐). 켜는 것이 곧 "응답 글이 그 세션의 구독 서비스로 간다"는 안내에 대한 동의 */
+export function DigestSection({ toast }: { toast: (m: string) => void }) {
+  const [st, setSt] = useState<DigestStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    api
+      .digestStatus()
+      .then(setSt)
+      .catch(() => setSt(null));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!st) return null;
+  // 공급자 상태 한 줄 — "Claude 요약: Haiku" · "Claude 요약: 사용 불가 — 이유(… 에 다시 시도)"
+  const line = (name: string, m: DigestProvider) => {
+    if (m.reason) {
+      const at = m.rest_until ? fullTime(m.rest_until).slice(11, 16) : null;
+      return `${name} 요약: 사용 불가 — ${m.reason}${at ? ` (${at}에 다시 시도)` : ""}`;
+    }
+    if (m.usable === false) return `${name} 요약: 사용 불가 — 이 PC 에 설치·로그인되어 있지 않습니다(그 세션은 규칙 요약만)`;
+    return `${name} 요약: ${m.model}${m.ok_at ? ` · 마지막 성공 ${fullTime(m.ok_at).slice(11, 16)}` : ""}`;
+  };
+  const clear = async () => {
+    if (!st.stored) return;
+    if (!window.confirm(`저장된 모델 요약 ${st.stored}개를 지웁니다. 응답 원문과 이 PC 의 규칙 요약은 그대로입니다. 지울까요?`)) return;
+    setBusy(true);
+    try {
+      const n = await api.digestClear();
+      toast(`저장된 모델 요약 ${n}개를 지웠습니다`);
+      await load();
+    } catch (err) {
+      toast(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="set">
+      <h3>응답 요약 (구독 AI 사용)</h3>
+      <p className="set-note">
+        카드 맨 위에 <strong>그래서 결과가 무엇인지</strong>를 한두 문장으로 보이고, 원인·과정·답할 것을 나눠 둡니다. 꺼 두어도 이 PC 안의 규칙으로 요약합니다(응답의 소제목·첫 단락 · 경고 문장은 요약에 올림).
+        켜면 끝난 응답을 <strong>그 세션을 만든 회사의 구독 CLI</strong>의 가장 가볍고 빠른 모델로 한 번 더 요약합니다 — Claude 세션은 Claude Code(<code>claude -p</code>, Anthropic), Codex 세션은 Codex(<code>codex exec</code>, OpenAI)로만 가고 다른 회사로 보내지 않습니다.
+        그래서 <strong>그 회사의 기본 API 로 돈 세션만</strong> 요약합니다: Codex 는 공급자가 OpenAI 인 세션만(Ollama·LM Studio·Azure 같은 다른 공급자는 제외), Claude 는 대화 기록에 Anthropic API 의 표시가 있는 세션만(Bedrock·Vertex·다른 주소(<code>ANTHROPIC_BASE_URL</code>)로 쓴 세션, 확인할 수 없는 세션은 제외) — 제외된 세션은 규칙 요약만 보입니다.
+        응답 글(앞 9,000자 + 뒤 3,000자)이 그 구독 서비스의 서버로 나가고 <strong>호출마다 구독 사용량이 소모됩니다.</strong> 응답당 한 번, {st.min_chars}자보다 짧은 응답은 부르지 않으며, 켠 뒤에 끝난 응답만 요약합니다(지난 기록은 소급하지 않습니다). 끄면 다음 호출부터 멈추고, 도는 호출도 바로 끝냅니다.
+        모델은 빈 임시 폴더에서 도구 없이 돌고 이 앱 목록에 세션으로 남지 않습니다. 원문은 그대로 두고, 모델이 만든 글(결과 요약·답할 것)에는 "모델 요약" 표시가 붙습니다.
+      </p>
+      <div data-set-id="digest-consent">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={st.enabled}
+            disabled={busy}
+            onChange={async (e) => {
+              setBusy(true);
+              try {
+                await api.digestSet(e.target.checked);
+                toast(e.target.checked ? "응답 요약을 켰습니다 — 지금부터 끝나는 응답을 요약합니다" : "응답 요약을 껐습니다");
+                await load();
+              } catch (err) {
+                toast(String(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+          응답 글이 그 세션의 구독 서비스(Anthropic 또는 OpenAI)의 서버로 전송되고 구독 사용량이 소모되는 것에 동의하고, 응답 요약에 모델을 씁니다
+        </label>
+        <ul className="set-note small">
+          <li>{line("Claude", st.claude)}</li>
+          <li>{line("Codex", st.codex)}</li>
+        </ul>
+        <p className="set-note small">
+          한 서비스를 쓸 수 없으면 그 서비스만 잠시 쉬고 다른 서비스의 요약은 계속합니다. 모델이 실패하거나 하루 한도에 닿으면 규칙 요약을 그대로 보입니다.
+        </p>
+      </div>
+      <DailyCap
+        id="digest-cap"
+        name="응답 요약"
+        calls={st.calls_today}
+        cap={st.daily_cap}
+        def={st.cap_default}
+        max={st.cap_max}
+        note={`이력 검색과 따로 셉니다(CLI 를 실제로 띄운 것만) · 기본 하루 ${st.cap_default}회, 1~${st.cap_max.toLocaleString("en-US")}회로 바꾸거나 제한 없음으로 둘 수 있습니다`}
+        busy={busy}
+        save={(v) => api.digestSetCap(v)}
+        onDone={(m) => {
+          toast(m);
+          load();
+        }}
+        onError={toast}
+      />
+      <div className="set-line" data-set-id="digest-clear">
+        <span>저장된 모델 요약 {st.stored}개</span>
+        <button className="btn" disabled={busy || !st.stored} onClick={clear}>
+          저장된 모델 요약 지우기
+        </button>
+      </div>
     </section>
   );
 }
@@ -273,10 +394,10 @@ export function ScheduleSection({ toast }: { toast: (m: string) => void }) {
   return (
     <section className="set">
       <h3>예약 전송</h3>
-      <p className="set-note">
-        입력창의 <strong>시계 버튼</strong>으로 쓴 말을 정한 시각(또는 N분 뒤)에 세션에 보냅니다. <strong>이 PC 의 AI Inbox 가 켜져 있을 때만</strong> 전달되고(서버에 저장하지 않습니다),
+      <Note>
+        입력창의 <strong>시계 버튼</strong>으로 쓴 말을 정한 시각(또는 N분 뒤)에 세션에 보냅니다. <strong>이 PC 의 Conoti AI 가 켜져 있을 때만</strong> 전달되고(서버에 저장하지 않습니다),
         세션이 꺼져 있거나 받을 수 없으면 자동으로 보내지 않고 <strong>알림만</strong> 갑니다.
-      </p>
+      </Note>
       <label className="check">
         <input type="checkbox" checked={!st.paused} disabled={busy} onChange={(e) => run(() => api.schedSetSetting("paused", e.target.checked ? "0" : "1"), e.target.checked ? "예약 전송을 켰습니다" : "예약 전송을 멈췄습니다")} />
         예약 전송 켜기 (끄면 아무것도 발사하지 않고, 다시 켜면 놓친 예약은 각 예약의 "놓쳤을 때" 설정을 따릅니다)
@@ -299,9 +420,9 @@ export function ScheduleSection({ toast }: { toast: (m: string) => void }) {
           ))}
         </select>
       </div>
-      <p className="set-note small">
+      <Note small>
         우선순위: 예약을 만들 때 고른 것 → 세션 규칙 → 태그 규칙 → 방해금지 시간대 → 이 기본값. 세션 규칙은 아래에서, 예약마다 덮어쓰기는 예약 창에서 정합니다.
-      </p>
+      </Note>
 
       <div data-set-id="sched-dnd">
       <h4>방해금지 시간 (시간대 규칙)</h4>
@@ -321,7 +442,7 @@ export function ScheduleSection({ toast }: { toast: (m: string) => void }) {
           </label>
         ))}
       </div>
-      <p className="set-note small">이 시간 안에 시각이 된 예약은 "방해금지 시간이 끝난 뒤"로 미룹니다(예약·세션·태그 규칙이 따로 있으면 그쪽이 먼저). 자정을 넘겨도 됩니다.</p>
+      <Note small>이 시간 안에 시각이 된 예약은 "방해금지 시간이 끝난 뒤"로 미룹니다(예약·세션·태그 규칙이 따로 있으면 그쪽이 먼저). 자정을 넘겨도 됩니다.</Note>
       </div>
 
       <div data-set-id="sched-rules">

@@ -1,0 +1,41 @@
+{
+  "name": "conoti-ide-bridge",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "0.1.1",
+  "publisher": "conoti",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "conotiBridge.status",
+        "title": "%cmd.status%",
+        "category": "Conoti AI"
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

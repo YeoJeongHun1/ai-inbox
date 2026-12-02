@@ -1,10 +1,11 @@
 name: Test build (Windows)
 
-# 수정 브랜치를 실기 확인용으로 빌드만 한다 — 태그·릴리스·publish 없음. 설치 파일은 Actions 아티팩트로만 남는다.
-# 기본 브랜치에 두지 않고 test-build/** 브랜치에 push 해서 돌린다.
+# 이 워크플로는 돌지 않는다 — 실기 확인용 Windows 설치 파일은 맥에서 교차 빌드한다(scripts/build-win-xwin.sh — 업데이터 서명 없음).
+#
+# 0.12.x 까지는 test-build/** 브랜치에 push 하면 Windows 러너가 수정 브랜치를 빌드만 해(태그·릴리스·publish 없음) 설치 파일을
+# Actions 아티팩트로 남겼다. 0.13.0 부터 푸시가 러너를 띄우지 않게 수동 실행(workflow_dispatch)만 남기고 잡을 `if: false` 로 둔다
+# (러너를 잡지 않는다 — 수동으로 실행해도 분을 쓰지 않는다). 잡 내용은 다시 켤 때를 위해 그대로 둔다.
 on:
-  push:
-    branches: ["test-build/**"]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +16,7 @@ env:
 
 jobs:
   build:
+    if: ${{ false }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,12 +29,23 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - run: npm ci
-      # createUpdaterArtifacts 가 켜져 있어 서명 키가 필요하다 — 값은 비밀값에만 있다
-      - run: npx tauri build --ci -- --locked
+      # 실기 확인용 설치 파일은 업데이터 서명을 하지 않는다(`--no-sign` — .sig 없음, 업데이트 목록에 오르지 않는다).
+      # 업데이터 서명 키는 이 워크플로에 주지 않는다(브랜치 push·아무 ref 수동 실행이 키를 쓰지 못하게)
+      - run: npx tauri build --ci --no-sign -- --locked
         shell: bash
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          AI_INBOX_PERMIT_KEYS_DEV: ""
+          AI_INBOX_PERMIT_KEYS_PROD: ""
+          AI_INBOX_DEV_SERVER: ""
+      # 실기 확인용 설치 파일도 운영 빌드와 같다 — 개발 서버 흔적이 있으면 멈춘다(scripts/assert-no-dev.py)
+      - name: 운영 빌드 확인(개발 흔적 없음)
+        shell: bash
+        # Windows 콘솔 인코딩으로 한국어 안내를 찍다 UnicodeEncodeError 가 나지 않게(스크립트도 UTF-8 로 다시 연다)
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          PY=python3; "$PY" -c 'import sys' 2>/dev/null || PY=python
+          "$PY" scripts/assert-no-dev.py dist src-tauri/target/release/ai-inbox.exe
       - name: SHA256
         shell: bash
         run: sha256sum src-tauri/target/release/bundle/nsis/*.exe

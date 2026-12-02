@@ -22,7 +22,9 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = OVERRIDE.get() {
         return dir.clone();
     }
-    // 개발 빌드에서만 환경변수로 바꿀 수 있다
+    // 앱(창을 띄우는 실행)은 개발 빌드에서만 환경변수로 바꾼다. 진단 명령 `ingest-once`·`session` 은 공개 빌드에서도 `AI_INBOX_DATA_DIR` 를
+    // 받아 `set_data_dir_override` 로 바꾼다(main.rs — 실제 데이터 폴더를 건드리지 않고 사본에서 돌리려고). 같은 사용자의 프로세스가 고른 다른
+    // 폴더에서 돌 뿐 실제 데이터 폴더의 권한을 넓히지 않는다
     if cfg!(debug_assertions) {
         if let Ok(dir) = std::env::var("AI_INBOX_DATA_DIR") {
             if !dir.trim().is_empty() {
@@ -102,6 +104,34 @@ pub fn ensure_private_dir(dir: &std::path::Path) {
     }
 }
 
+/// 감사 기록 한 파일의 상한 — 넘으면 `<이름>.1` 하나로 옮기고 새로 쓴다(그 앞 것은 버림)
+pub const AUDIT_MAX: u64 = 1024 * 1024;
+
+/// 감사 기록 한 줄 덧붙이기 — 링크·파일 아닌 것은 따르지 않고(쓰지 않음), 600 으로 만들고, [`AUDIT_MAX`] 를 넘으면 한 번 돌린다
+pub fn append_private_line(path: &std::path::Path, line: &str) {
+    use std::io::Write;
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if !m.file_type().is_file() {
+            return;
+        }
+        if m.len() > AUDIT_MAX {
+            let mut old = path.as_os_str().to_owned();
+            old.push(".1");
+            let _ = std::fs::rename(path, std::path::PathBuf::from(old));
+        }
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    if let Ok(mut f) = o.open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// 파일을 본인만 읽고 쓰게(600).
 pub fn make_private_file(path: &std::path::Path) {
     #[cfg(unix)]
@@ -133,4 +163,39 @@ pub fn is_internal_cwd(cwd: &str) -> bool {
     let (cwd, d) = (fold(cwd), fold(d));
     let (c, d) = (strip_private(cwd.trim_end_matches('/')), strip_private(d.trim_end_matches('/')));
     !d.is_empty() && (c == d || c.strip_prefix(d).is_some_and(|r| r.starts_with('/')))
+}
+
+#[cfg(test)]
+mod audit_line_tests {
+    use super::*;
+
+    /// 감사 기록 덧붙이기 — 600 · 링크는 따르지 않음 · 상한을 넘으면 `.1` 로 한 번 돌림
+    #[test]
+    fn append_private_line_refuses_links_and_rotates() {
+        let d = std::env::temp_dir().join(format!("aiinbox-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("audit.jsonl");
+        append_private_line(&p, "{\"a\":1}");
+        append_private_line(&p, "{\"a\":2}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"a\":1}\n{\"a\":2}\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+            // 링크는 따르지 않는다(가리키는 파일이 그대로)
+            let target = d.join("victim.txt");
+            std::fs::write(&target, "keep").unwrap();
+            let link = d.join("linked.jsonl");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            append_private_line(&link, "{\"x\":1}");
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        }
+        // 상한을 넘으면 .1 로 옮기고 새로 쓴다
+        std::fs::write(&p, vec![b'x'; (AUDIT_MAX + 1) as usize]).unwrap();
+        append_private_line(&p, "{\"a\":3}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"a\":3}\n");
+        assert_eq!(std::fs::metadata(d.join("audit.jsonl.1")).unwrap().len(), AUDIT_MAX + 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

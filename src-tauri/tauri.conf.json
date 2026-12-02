@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AI Inbox",
-  "version": "0.10.1",
+  "productName": "Conoti AI",
+  "mainBinaryName": "ai-inbox",
+  "version": "0.14.0",
   "identifier": "com.yeojeonghun.ai-inbox",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +14,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "AI Inbox",
+        "title": "Conoti AI",
         "width": 1320,
         "height": 840,
         "minWidth": 880,
@@ -22,6 +23,8 @@
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "create": false,
+        "visible": true,
+        "backgroundColor": "#fffdf6",
         "dragDropEnabled": false
       }
     ],
@@ -42,10 +45,19 @@
     ],
     "category": "DeveloperTool",
     "shortDescription": "Claude Code·Codex 요청을 채팅처럼 모아 보는 앱",
-    "copyright": "© 2026 YeoJeongHun",
+    "copyright": "© 2026 ELD",
+    "publisher": "ELD",
     "macOS": {
       "minimumSystemVersion": "12.0",
       "signingIdentity": "-"
+    },
+    "windows": {
+      "wix": {
+        "upgradeCode": "20d36e31-1382-5d98-930f-a93305b58045"
+      },
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
     },
     "createUpdaterArtifacts": true
   },
@@ -53,8 +65,9 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNFMTI5NEUxMjVGNzc3NUMKUldSY2QvY2w0WlFTUHIwM1FrVzBtekhqWkg5ZFpGUERhWkNOeWdqM3RHVGh5ZTJQckNRZVcyV3IK",
       "endpoints": [
-        "https://github.com/YeoJeongHun1/ai-inbox/releases/latest/download/latest.json"
+        "https://github.com/YeoJeongHun1/conoti-ai/releases/latest/download/latest.json"
       ],
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }

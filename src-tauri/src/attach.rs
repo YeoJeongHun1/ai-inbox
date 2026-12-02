@@ -27,8 +27,11 @@ pub const MAX_DESKTOP_BYTES: usize = 40 << 20;
 pub const MAX_PHONE_BYTES: usize = 1_572_864; // 1.5 MiB
 const MAX_SIDE: u32 = 12_000;
 const MAX_PIXELS: u64 = 50_000_000;
-/// 폰은 긴 변 1600px 로 줄여 보낸다 — 넉넉히 잡아도 1,600만 화소·8비트 색까지만 푼다(작은 파일로 큰 메모리를 쓰게 하는 이미지 차단)
+/// 폰은 긴 변 1600px 로 줄여 보낸다 — 넉넉히 잡아도 1,600만 화소까지만 푼다(작은 파일로 큰 메모리를 쓰게 하는 이미지 차단)
 const PHONE_MAX_PIXELS: u64 = 16_000_000;
+/// 폰의 16비트·부동소수 색 이미지(HDR 화면 캡처를 PNG 그대로 줄인 것 등) — 풀면 화소당 6~16바이트라 8비트 한도의 절반(800만 화소)까지만
+/// 풀고 곧바로 8비트로 내린다(풀기 64~128MiB + 내린 사본 32MiB 안). 예전에는 크기와 상관없이 거절해 폰 첨부가 통째로 실패했다
+const PHONE_DEEP_MAX_PIXELS: u64 = 8_000_000;
 /// 한 기기가 하루에 올릴 수 있는 장수(허용한 기기라도 디스크를 채우지 못하게)
 pub const PHONE_DAILY_MAX: i64 = 100;
 /// 이보다 큰 원본은 줄여서 한 벌만 둔다(Claude 가 읽기에도 충분하다)
@@ -135,8 +138,8 @@ fn decode_as(b: &[u8], fmt: ImageFormat, phone: bool) -> Result<DynamicImage, St
         return Err(format!("이미지 크기가 한도를 넘습니다({}만 화소까지)", max / 10_000));
     }
     let deep = dec.color_type().bytes_per_pixel() > 4;
-    if phone && deep {
-        return Err("16비트 색 이미지는 받지 않습니다".into());
+    if phone && deep && u64::from(w) * u64::from(h) > PHONE_DEEP_MAX_PIXELS {
+        return Err(format!("16비트 색 이미지는 {}만 화소까지 받습니다", PHONE_DEEP_MAX_PIXELS / 10_000));
     }
     let orientation = dec.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(dec).map_err(|_| "이미지를 읽지 못했습니다".to_string())?;
@@ -279,8 +282,10 @@ pub fn prepare(bytes: Vec<u8>, name: Option<&str>, source: &str) -> Result<Prepa
         None => return Err(UNSUPPORTED.into()),
     };
     let img = decode_as(&bytes, kind.fmt, phone)?;
+    // 폰의 16비트 색 PNG(HDR 화면 캡처)는 내린 8비트로 다시 구워 둔다 — 세션·화면이 읽는 파일도 8비트(크기도 준다). IHDR 의 색 깊이 = 24번째 바이트
+    let deep_phone = phone && kind == PNG && bytes.get(24) == Some(&16);
     // 너무 큰 원본은 줄여서 한 벌만 둔다 — 스크린숏(PNG)은 PNG 로, 사진은 JPEG 로
-    let (stored, kind, img) = if img.width().max(img.height()) > KEEP_SIDE || bytes.len() > KEEP_BYTES {
+    let (stored, kind, img) = if deep_phone || img.width().max(img.height()) > KEEP_SIDE || bytes.len() > KEEP_BYTES {
         let small = shrink(&img, KEEP_SIDE, false);
         let as_png = if kind == PNG { png(&small).ok().filter(|p| p.len() <= KEEP_BYTES) } else { None };
         match as_png {
@@ -789,7 +794,7 @@ mod tests {
     fn block_round_trip() {
         let dir = "/Users/x/Library/Application Support/app/attachments";
         let a = "a".repeat(64);
-        let b = format!("01{}", "23456789abcdef01".repeat(4)[..62].to_string());
+        let b = format!("01{}", &"23456789abcdef01".repeat(4)[..62]);
         let text = format!("고쳐 줘\n\n[첨부 이미지 2장 — Read 도구로 열어 보세요]\n{dir}/aa/{a}.png\n{dir}/01/{b}.jpg");
         let (body, ids) = split_block_in(&text, dir);
         assert_eq!(body, "고쳐 줘");
@@ -827,14 +832,43 @@ mod tests {
         assert!(prepare(big.clone(), None, "phone").is_err() || big.len() > MAX_PHONE_BYTES);
         assert!(decode_as(&big, ImageFormat::Png, true).is_err());
         assert!(decode_as(&big, ImageFormat::Png, false).is_ok());
-        // 16비트 색은 폰에서 받지 않고, 데스크톱은 8비트로 내려 푼다
+        // 16비트 색(HDR 화면 캡처를 PNG 그대로 줄인 것 등)은 폰에서도 받아 풀자마자 8비트로 내린다 — 예전에는 통째로 거절해 첨부가 실패했다
         let deep = {
             let img = DynamicImage::ImageRgba16(image::ImageBuffer::from_pixel(20, 10, image::Rgba([60000u16, 0, 0, 65535])));
             png(&img).unwrap()
         };
-        assert!(decode_as(&deep, ImageFormat::Png, true).is_err());
+        let d = decode_as(&deep, ImageFormat::Png, true).unwrap();
+        assert_eq!(d.color(), image::ColorType::Rgba8);
+        assert_eq!((d.width(), d.height()), (20, 10));
+        let p = prepare(deep.clone(), None, "phone").unwrap();
+        assert_eq!((p.width, p.height), (20, 10));
+        // 저장하는 파일(세션에 넘기는 파일)도 8비트 PNG — 16비트 원본을 그대로 두지 않는다
+        assert_eq!(&p.bytes[12..16], b"IHDR");
+        assert_eq!((p.kind.ext, p.bytes[24]), ("png", 8));
+        assert_eq!(deep[24], 16, "시험 입력은 16비트");
+        // 폰의 16비트는 8비트 한도의 절반(800만 화소)까지만 — 넘으면 머리만 보고 풀지 않는다(같은 크기의 8비트는 받는 범위)
+        let over = png_with_dims(deep.clone(), 4000, 2001);
+        let e = decode_as(&over, ImageFormat::Png, true).unwrap_err();
+        assert!(e.contains("16비트") && e.contains("800만"), "{e}");
         let d = decode_as(&deep, ImageFormat::Png, false).unwrap();
         assert_eq!(d.color(), image::ColorType::Rgba8);
+    }
+
+    /// PNG 머리(IHDR)의 가로·세로만 바꾼다(CRC 다시 계산) — 풀기 전에 머리로 거르는 한도를 큰 그림을 만들지 않고 시험한다
+    fn png_with_dims(mut b: Vec<u8>, w: u32, h: u32) -> Vec<u8> {
+        // 서명 8 + 길이 4 + "IHDR" 4 = 16 에서 가로·세로, IHDR 자료 13바이트 뒤(29..33)가 CRC("IHDR"+자료)
+        assert_eq!(&b[12..16], b"IHDR");
+        b[16..20].copy_from_slice(&w.to_be_bytes());
+        b[20..24].copy_from_slice(&h.to_be_bytes());
+        let mut c = 0xFFFF_FFFFu32;
+        for &x in &b[12..29] {
+            c ^= u32::from(x);
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        b[29..33].copy_from_slice(&(!c).to_be_bytes());
+        b
     }
 
     #[test]
@@ -936,7 +970,7 @@ mod tests {
         assert!(!thumb_of(&b.id).exists());
         delete(&c, &a.id).unwrap();
         assert!(for_reply(&c, "r2").is_empty());
-        assert!(block(&c, &[a.id.clone()]).is_none());
+        assert!(block(&c, std::slice::from_ref(&a.id)).is_none());
         // 오래된 미전송 정리
         let d = store(&c, png_bytes(7, 7, false), None, "phone").unwrap();
         c.execute("UPDATE attachment SET touched_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1", params![d.id]).unwrap();

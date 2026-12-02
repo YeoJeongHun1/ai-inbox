@@ -1,7 +1,7 @@
 //! 예약 전송(0.10.0) — 정한 시각에 세션에 말을 넣는다. 설계·결정 배경·한계는 `docs/SCHEDULE.md`.
 //!
 //! 핵심 원칙
-//! - **AI Inbox 가 켜져 있는 PC 에서만** 돈다(서버 저장 0 — 규격 §1 약속 유지). 꺼져 있던 동안의 예약은 놓침 정책을 따른다.
+//! - **Conoti AI 가 켜져 있는 PC 에서만** 돈다(서버 저장 0 — 규격 §1 약속 유지). 꺼져 있던 동안의 예약은 놓침 정책을 따른다.
 //! - 예약은 대기열(`conoti_reply`) 밖 `schedule` 표에 둔다. **시각이 되는 순간에만** 대기열에 한 줄(`received_at` = 발사 시각, `sched` 열 = 회차 키)을 넣는다.
 //!   그래서 "받은 뒤 3시간" 상한이 발사 기준이 되고, 파이프라인이 예약을 미리 집어 가지 못한다.
 //! - **못 받는 예약(꺼진 세션·훅 없는 터미널·오래 승인 대기)은 대기열에 넣지 않고 `held` 로 둔다.** 알림은 한 번, 받을 수 있게 되면 한 번 더 —
@@ -48,6 +48,23 @@ pub const MAX_LEAD_DAYS: i64 = 366;
 pub const MIN_LEAD_SECS: i64 = 5;
 /// `update` 가 rev 충돌·이미 발사됨을 알릴 때 오류 문구 앞에 붙이는 표지 — 폰 규격의 `conflict` 오류 코드로 바뀐다
 pub const CONFLICT: &str = "충돌: ";
+/// 폰 한 대의 24시간 생성 상한에 걸렸을 때 문구의 머리 — 폰 rpc 가 이 머리로 사유 코드 `limit` 을 단다(0.12.0).
+/// 세션당·전체 걸어 둔 수 상한(`너무 많습니다(세션당 …`)은 다른 문구라 `limit` 이 아니다(폰의 `limit` 문구는 기기 상한 전용).
+pub const DEVICE_LIMIT: &str = "이 기기에서 만든 예약이 너무 많습니다";
+/// 예약을 걸 세션이 없을 때 — 폰 rpc 의 사유 코드 `not_found`
+pub const NO_SESSION: &str = "세션을 찾을 수 없습니다";
+
+/// 폰이 누른 "보내기"가 막힌 이유(`conoti::reply_block` 코드) → 문구. 폰 rpc 가 같은 표로 사유 코드(`paused`·`session_blocked`·`no_permission`)를 되찾는다
+pub fn block_msg(block: &str) -> &'static str {
+    match block {
+        "device_off" => "PC 에서 이 기기의 답 보내기를 꺼 둠",
+        "paused" => "PC 에서 폰 답 받기를 멈춤",
+        "session_blocked" => "PC 에서 이 세션의 폰 답을 막아 둠",
+        "offline_no_resume" => "세션이 꺼져 있음 — PC 설정에서 '꺼진 세션 이어서 실행'을 켜면 보낼 수 있습니다",
+        "no_channel" => "실행 중인 세션에 넣는 훅이 설치되지 않음 — PC 설정에서 훅을 다시 설치하세요",
+        _ => "받을 수 없음",
+    }
+}
 
 // ── 정책 ─────────────────────────────────────────────────────────────────────
 
@@ -533,7 +550,7 @@ pub fn add(conn: &Connection, now: DateTime<Utc>, created_by: &str, n: &NewSched
             )
             .map_err(|e| e.to_string())?;
         if made >= MAX_DEVICE_ADDS_PER_DAY {
-            return Err(format!("이 기기에서 만든 예약이 너무 많습니다(24시간에 {MAX_DEVICE_ADDS_PER_DAY}개까지) — 나중에 다시 시도하세요"));
+            return Err(format!("{DEVICE_LIMIT}(24시간에 {MAX_DEVICE_ADDS_PER_DAY}개까지) — 나중에 다시 시도하세요"));
         }
     }
     conoti::check_body(&n.text, !n.atts.is_empty())?;
@@ -544,7 +561,7 @@ pub fn add(conn: &Connection, now: DateTime<Utc>, created_by: &str, n: &NewSched
     attach::check_desktop_ids(conn, &n.atts)?;
     let sid = n.session_id.as_str();
     if !crate::channel::valid_session_id(sid) || conn.query_row("SELECT COUNT(*) FROM session WHERE id = ?1", params![sid], |r| r.get::<_, i64>(0)).unwrap_or(0) == 0 {
-        return Err("세션을 찾을 수 없습니다".into());
+        return Err(NO_SESSION.into());
     }
     if !allowed(conn, sid) {
         return Err("이 세션은 예약을 받을 수 있는 세션 목록에 없습니다 — 설정 → 예약 전송에서 허용하세요".into());
@@ -778,15 +795,7 @@ pub fn act_by(conn: &Connection, now: DateTime<Utc>, id: &str, op: &str, phone: 
                 let sid: String = conn.query_row("SELECT session_id FROM schedule WHERE id = ?1", params![id], |r| r.get(0)).map_err(|e| e.to_string())?;
                 let block = conoti::reply_block(conn, can_reply, &sid);
                 if !block.is_empty() {
-                    return Err(match block {
-                        "device_off" => "PC 에서 이 기기의 답 보내기를 꺼 둠",
-                        "paused" => "PC 에서 폰 답 받기를 멈춤",
-                        "session_blocked" => "PC 에서 이 세션의 폰 답을 막아 둠",
-                        "offline_no_resume" => "세션이 꺼져 있음 — PC 설정에서 '꺼진 세션 이어서 실행'을 켜면 보낼 수 있습니다",
-                        "no_channel" => "실행 중인 세션에 넣는 훅이 설치되지 않음 — PC 설정에서 훅을 다시 설치하세요",
-                        _ => "받을 수 없음",
-                    }
-                    .into());
+                    return Err(block_msg(block).into());
                 }
             }
             // 두 번 눌러도 한 번만 — 먼저 잡은 쪽만 진행한다. 잡은 시각을 `fired_at` 에 남긴다(보내기 중 앱이 꺼지면 `recover_sending` 이 이 시각으로 거둔다 —
@@ -1025,13 +1034,20 @@ fn process_runs(conn: &Connection, now: DateTime<Utc>, probe: &dyn Probe, rep: &
     for (id, occ, created, _state, sid) in runs {
         rep.changed_sessions.push(sid.clone());
         let own: Option<String> = conn.query_row("SELECT busy_policy FROM schedule WHERE id = ?1", params![id], |r| r.get(0)).ok().flatten();
+        // 계정 기기가 건 예약: 서버 해제(보류)·허가증 7일 넘게 없음이면 발사하지 않고 held(사용자가 PC 에서 고른다 — 0.12.0, RELAY.md §7-4)
+        if let Some((code, why)) = account_hold(conn, &id, now) {
+            if let Some(a) = hold_or_fail(conn, &id, &occ, "held", code, why, now) {
+                rep.alerts.push(a);
+            }
+            continue;
+        }
         // 정책상 막는 것 — 허용 목록 밖 · 전권 우회 세션 · 세션이 사라짐 · 하루 상한
         let block: Option<&'static str> = if conn.query_row("SELECT COUNT(*) FROM session WHERE id = ?1", params![sid], |r| r.get::<_, i64>(0)).unwrap_or(0) == 0 {
             Some("세션이 없어졌습니다")
         } else if !allowed(conn, &sid) {
             Some("이 세션은 예약을 받을 수 있는 세션 목록에 없습니다")
         } else {
-            device_block(conn, &id, &sid)
+            device_block(conn, &id, &sid, now)
         };
         if let Some(why) = block {
             if let Some(a) = hold_or_fail(conn, &id, &occ, "failed", "policy", why, now) {
@@ -1075,19 +1091,35 @@ fn process_runs(conn: &Connection, now: DateTime<Utc>, probe: &dyn Probe, rep: &
     }
 }
 
-/// 폰이 건 예약은 발사 순간에도 폰 답과 같은 겹을 다시 통과해야 한다 — 그사이 기기 해제·예약 허용 끔·전체 멈춤·세션 차단이면 넣지 않는다
-fn device_block(conn: &Connection, schedule_id: &str, sid: &str) -> Option<&'static str> {
+/// 계정 기기가 건 예약의 발사 전 판정(설계 §5-3): 서버 보류 → held(`server_revoked`) · 마지막 허가증이 7일 넘음 → held(`permit_stale`).
+/// QR 기기·PC 가 만든 예약은 해당 없음
+fn account_hold(conn: &Connection, schedule_id: &str, now: DateTime<Utc>) -> Option<(&'static str, &'static str)> {
+    let by: String = conn.query_row("SELECT created_by FROM schedule WHERE id = ?1", params![schedule_id], |r| r.get(0)).ok()?;
+    if by == conoti::DESKTOP {
+        return None;
+    }
+    // (온라인이면) 서버 상태 조회 — revoked 면 그 기기를 보류해 아래가 held 로 둔다(낮추기만 · 계정 연결이 없으면 아무 일도 없다)
+    crate::relay::account::before_device_line(conn, &by);
+    match crate::relay::grants::fire_gate(conn, &by, now, &crate::relay::grants::DbPermitClock) {
+        crate::relay::grants::FireGate::Hold(code, why) => Some((code, why)),
+        _ => None,
+    }
+}
+
+/// 폰이 건 예약은 발사 순간에도 폰 답과 같은 겹을 다시 통과해야 한다 — 그사이 기기 해제·예약 허용 끔·전체 멈춤·세션 차단이면 넣지 않는다.
+/// 기기 권한은 **발사 순간의 실효 권한**(QR 기기는 저장한 값, 계정 기기는 마지막 허가증 상한·종류 확정까지 — `grants::fire_gate`)
+fn device_block(conn: &Connection, schedule_id: &str, sid: &str, now: DateTime<Utc>) -> Option<&'static str> {
     let by: String = conn.query_row("SELECT created_by FROM schedule WHERE id = ?1", params![schedule_id], |r| r.get(0)).ok()?;
     if by == "desktop" {
         return None;
     }
-    let dev: Option<(i64, i64)> = conn
-        .query_row("SELECT can_reply, can_schedule FROM relay_device WHERE pid = ?1", params![by], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .ok()
-        .flatten();
-    let Some((can_reply, can_schedule)) = dev else { return Some("이 예약을 건 폰의 연결이 해제됐습니다") };
-    if can_reply == 0 || can_schedule == 0 {
+    let flags = match crate::relay::grants::fire_gate(conn, &by, now, &crate::relay::grants::DbPermitClock) {
+        crate::relay::grants::FireGate::Gone => return Some("이 예약을 건 폰의 연결이 해제됐습니다"),
+        crate::relay::grants::FireGate::Pass(f) => f,
+        // 보류는 account_hold 가 먼저 held 로 둔다 — 여기까지 오면 막는다
+        crate::relay::grants::FireGate::Hold(_, why) => return Some(why),
+    };
+    if !flags.reply || !flags.schedule {
         return Some("PC 에서 이 폰의 예약 허용(또는 답 보내기)을 꺼 둠");
     }
     match conoti::reply_block(conn, true, sid) {
@@ -1169,8 +1201,9 @@ fn fire_run(conn: &Connection, now: DateTime<Utc>, id: &str, occ: &str) -> R<()>
         })
         .map_err(|e| e.to_string())?;
     let phone = by != conoti::DESKTOP;
-    // 확인 모드면 폰 답처럼 처음부터 확인 대기(파이프라인도 전달 직전에 한 번 더 본다)
-    let state = if phone && conoti::flag(conn, "conoti.confirm") { "confirm" } else { "delivering" };
+    // 확인 모드면 폰 답처럼 처음부터 확인 대기(파이프라인도 전달 직전에 한 번 더 본다). 계정 기기의 예약이 전권·확인 불가 세션으로 가면 PC 확인(§5-9)
+    let state =
+        if phone && (conoti::flag(conn, "conoti.confirm") || crate::relay::grants::needs_pc_confirm(conn, &by, &sid)) { "confirm" } else { "delivering" };
     let ms = time::ms_of_iso(occ).unwrap_or(0);
     // 회차 키 = 예약 id + 예정 시각(ms). 둘 다 목록으로 보이므로 폰 답 번호(rid — 영숫자·`-` 만, `conoti::valid_rid`)가 쓸 수 없는 `_` 로 잇는다 —
     // 폰이 이 키로 답을 먼저 넣어 예약을 밀어내지 못하게(10-01 리뷰). 0.10.1 이전에 발사된 줄의 `-` 키는 회차가 reply_id 로 그대로 가리킨다(마이그레이션 불필요)
@@ -1260,18 +1293,25 @@ fn sync_fired(conn: &Connection, now: DateTime<Utc>, probe: &dyn Probe, rep: &mu
                     set("cancelled");
                     finish_schedule(conn, &id, now);
                 } else if note == conoti::DENIED_NOTE {
-                    // 데스크톱 확인에서 PC 가 거절한 폰 예약 — 사용자의 결정이므로 끝낸다(대기·재알림으로 되살리지 않는다)
+                    // 데스크톱 확인에서 PC 가 거절한 폰 예약 — PC 앞에서 거절한 것이므로 끝낸다(대기·재알림으로 되살리지 않는다)
                     let _ = conn.execute(
                         "UPDATE schedule_run SET state = 'cancelled', note = ?3 WHERE schedule_id = ?1 AND occurrence_at = ?2 AND state IN ('fired','delivered')",
                         params![id, occ, conoti::DENIED_NOTE],
                     );
                     finish_schedule(conn, &id, now);
                 } else {
-                    // 세션이 꺼져서(또는 훅이 없어서) 거절됐다면 그 사유로 — 다시 받을 수 있게 되면 재알림한다
-                    let reason = match probe.route(&sid) {
-                        Route::Ended => "ended",
-                        Route::Terminal => "terminal",
-                        _ => "rejected",
+                    // 세션이 꺼져서(또는 훅이 없어서) 거절됐다면 그 사유로 — 다시 받을 수 있게 되면 재알림한다.
+                    // 계정 기기의 서버 해제·허가증 만료로 넣지 않은 줄은 그 사유로(재알림 없음 — PC 에서 고른다)
+                    let reason = if note == crate::relay::grants::SERVER_REVOKED_NOTE {
+                        "server_revoked"
+                    } else if note == crate::relay::grants::PERMIT_STALE_NOTE {
+                        "permit_stale"
+                    } else {
+                        match probe.route(&sid) {
+                            Route::Ended => "ended",
+                            Route::Terminal => "terminal",
+                            _ => "rejected",
+                        }
                     };
                     if let Some(a) = hold_or_fail(conn, &id, &occ, "held", reason, &note, now) {
                         rep.alerts.push(a);
@@ -1878,7 +1918,7 @@ mod tests {
         let c2 = mem();
         session(&c2, S1);
         let mut s = new_in(5);
-        s.text = "export OPENAI_API_KEY=abcd1234efgh5678ijkl9012 하고 돌려".into();
+        s.text = concat!("export OPENAI_API_KEY=abcd", "1234efgh5678ijkl9012 하고 돌려").into(); // 가짜 값 — 스캐너 오탐을 피하려 쪼갬
         let id = add_ok(&c2, &s, &p);
         let stored: String = c2.query_row("SELECT text FROM schedule WHERE id = ?1", params![id], |r| r.get(0)).unwrap();
         assert!(!stored.contains("abcd1234efgh5678ijkl9012"), "{stored}");
@@ -2564,6 +2604,127 @@ mod tests {
         assert_eq!(st("scphone000000003-1"), "delivering", "폰 예약 줄이 폰 말 10분 규칙에 걸렸다");
     }
 
+    // ── 0.12.0 계정 기기(서버 보류 · 허가증 최근성 · 상한) ──
+
+    const ACCT: &str = "0123456789abcdef";
+
+    /// 계정 기기(종류 확정 폰, 답·예약 허용) — 마지막 허가증 시각·상한을 정해 넣는다
+    fn account_device(c: &Connection, pid: &str, permit_at: &str, cap: &str) {
+        db::set_meta(c, crate::relay::grants::BOUND_ACCT_META, ACCT).unwrap();
+        c.execute(
+            "INSERT INTO relay_device (pid, name, phone_pub, can_reply, can_manage, can_schedule, created_at, origin, kind, kind_confirmed, cid, permit_acct, last_permit_ok_at, last_permit_cap, last_permit_p2p)
+             VALUES (?1, '계정 폰', 'ff', 1, 0, 1, 't', 'account', 'phone', 1, ?1, ?2, ?3, ?4, 1)",
+            params![pid, ACCT, permit_at, cap],
+        )
+        .unwrap();
+    }
+
+    fn run_reason(c: &Connection, id: &str) -> Option<String> {
+        c.query_row("SELECT reason FROM schedule_run WHERE schedule_id = ?1 ORDER BY occurrence_at DESC LIMIT 1", params![id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn account_device_schedules_hold_on_server_revoke_and_stale_permit() {
+        let c = mem();
+        session(&c, S1);
+        let p = Fake::new(S1, Rt::Live, Work::Idle);
+        account_device(&c, "acc1", &iso(t0() - Duration::days(1)), "manage");
+        // 허가증이 하루 전이면 발사한다
+        let a = add(&c, t0(), "acc1", &new_in(5), &p).unwrap()["id"].as_str().unwrap().to_string();
+        tick(&c, plus(6, 0), &p);
+        assert_eq!(run_state(&c, &a), "fired");
+        // 서버 해제(보류) → 발사하지 않고 held(server_revoked)
+        c.execute("UPDATE relay_device SET server_hold = 1, hold_reason = 'client_revoked' WHERE pid = 'acc1'", []).unwrap();
+        let b = add(&c, plus(6, 0), "acc1", &new_in(5), &p).unwrap()["id"].as_str().unwrap().to_string();
+        let rep = tick(&c, plus(12, 0), &p);
+        assert_eq!((run_state(&c, &b), run_reason(&c, &b).as_deref()), ("held".to_string(), Some("server_revoked")));
+        assert!(rep.alerts.iter().any(|x| x.kind == "held"), "알림 한 번");
+        assert_eq!(c.query_row::<i64, _, _>("SELECT COUNT(*) FROM conoti_reply WHERE device = 'acc1' AND sched LIKE ?1", params![format!("{b}%")], |r| r.get(0)).unwrap(), 0, "대기열에 넣지 않았다");
+        // 보류를 풀어도 마지막 허가증이 8일 전이면 held(permit_stale)
+        c.execute("UPDATE relay_device SET server_hold = 0, last_permit_ok_at = ?1 WHERE pid = 'acc1'", params![iso(plus(12, 0) - Duration::days(8))]).unwrap();
+        let d = add(&c, plus(12, 0), "acc1", &new_in(5), &p).unwrap()["id"].as_str().unwrap().to_string();
+        tick(&c, plus(18, 0), &p);
+        assert_eq!((run_state(&c, &d), run_reason(&c, &d).as_deref()), ("held".to_string(), Some("permit_stale")));
+        // 상한이 reply 로 내려가면(예약 권한 없음) 정책상 막힘
+        c.execute("UPDATE relay_device SET last_permit_ok_at = ?1, last_permit_cap = 'reply' WHERE pid = 'acc1'", params![iso(plus(18, 0))]).unwrap();
+        let e = add(&c, plus(18, 0), "acc1", &new_in(5), &p).unwrap()["id"].as_str().unwrap().to_string();
+        tick(&c, plus(24, 0), &p);
+        assert_eq!(run_state(&c, &e), "failed", "서버 상한 reply 면 예약은 못 쏜다");
+        // QR 기기의 예약은 허가증과 무관(지금 동작)
+        c.execute("INSERT INTO relay_device (pid, name, phone_pub, can_reply, can_manage, can_schedule, created_at) VALUES ('qr1', '폰', 'ff', 1, 0, 1, 't')", []).unwrap();
+        let q = add(&c, plus(24, 0), "qr1", &new_in(5), &p).unwrap()["id"].as_str().unwrap().to_string();
+        tick(&c, plus(30, 0), &p);
+        assert_eq!(run_state(&c, &q), "fired");
+    }
+
+    #[test]
+    fn held_account_device_lines_go_to_pc_confirmation_and_sched_lines_come_back_held() {
+        let c = mem();
+        session(&c, S1);
+        // 세션 권한 모드를 안다(기본) — 전권·확인 불가 세션의 PC 확인 규칙과 섞이지 않게
+        c.execute(
+            "INSERT INTO hook_event (session_id, event, at, detail) VALUES (?1, 'PreToolUse', '2026-09-30T00:00:00.000Z', '{\"permission_mode\":\"default\"}')",
+            params![S1],
+        )
+        .unwrap();
+        db::set_meta(&c, "conoti.bg_resume", "1").unwrap();
+        let p = Fake::new(S1, Rt::Live, Work::Idle);
+        account_device(&c, "acc1", &crate::time::now_iso(), "manage");
+        // 파이프라인(전달 스레드)은 실제 시계로 3시간 상한을 보므로 이 시험은 지금 시각 기준
+        let base = Utc::now();
+        let a = add(&c, base, "acc1", &new_in(5), &p).unwrap()["id"].as_str().unwrap().to_string();
+        tick(&c, base + Duration::minutes(6), &p);
+        assert_eq!(run_state(&c, &a), "fired");
+        let line: String = c.query_row("SELECT reply_id FROM conoti_reply WHERE sched IS NOT NULL AND device = 'acc1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(c.query_row::<String, _, _>("SELECT state FROM conoti_reply WHERE reply_id = ?1", params![line], |r| r.get(0)).unwrap(), "delivering");
+        // 그 기기의 폰 답 한 줄도 대기 중
+        c.execute(
+            "INSERT INTO conoti_reply (reply_id, session_id, kind, text, received_at, state, device) VALUES ('rid-acc-0001', ?1, 'text', '폰 답', ?2, 'delivering', 'acc1')",
+            params![S1, crate::time::now_iso()],
+        )
+        .unwrap();
+        // 서버 해제 신호가 그사이 들어왔다(행만 바뀐 상태) — 넣기 직전의 판정이 잡는다
+        c.execute("UPDATE relay_device SET server_hold = 1 WHERE pid = 'acc1'", []).unwrap();
+        let mut pipe = conoti::Pipeline::new(c);
+        pipe.tick(&AlwaysBusy);
+        let st = |c: &Connection, rid: &str| {
+            c.query_row("SELECT state, COALESCE(note, '') FROM conoti_reply WHERE reply_id = ?1", params![rid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap()
+        };
+        assert_eq!(st(pipe.conn(), "rid-acc-0001"), ("confirm".to_string(), crate::relay::grants::SERVER_REVOKED_NOTE.to_string()), "대기 답은 PC 확인으로");
+        assert_eq!(st(pipe.conn(), &line).0, "rejected", "예약 줄은 넣지 않는다");
+        tick(pipe.conn(), base + Duration::minutes(7), &p);
+        assert_eq!((run_state(pipe.conn(), &a), run_reason(pipe.conn(), &a).as_deref()), ("held".to_string(), Some("server_revoked")));
+        // PC 사람이 그 답을 허용하면 넣는다(AlwaysBusy 라 아직 넣는 중)
+        pipe.conn().execute("UPDATE conoti_reply SET state = 'delivering', acked = 'approved' WHERE reply_id = 'rid-acc-0001'", []).unwrap();
+        pipe.tick(&AlwaysBusy);
+        assert_eq!(st(pipe.conn(), "rid-acc-0001").0, "delivering", "PC 가 허용한 말은 보류와 무관하게 넣는다");
+    }
+
+    #[test]
+    fn account_device_lines_to_bypass_or_unknown_sessions_need_pc_confirmation() {
+        let c = mem();
+        session(&c, S1);
+        db::set_meta(&c, "conoti.bg_resume", "1").unwrap();
+        let p = Fake::new(S1, Rt::Live, Work::Idle);
+        account_device(&c, "acc1", &crate::time::now_iso(), "manage");
+        // 권한 모드 확인 불가 세션 — 발사한 예약 줄이 처음부터 PC 확인 대기
+        let a = add(&c, t0(), "acc1", &new_in(5), &p).unwrap()["id"].as_str().unwrap().to_string();
+        tick(&c, plus(6, 0), &p);
+        assert_eq!(run_state(&c, &a), "fired");
+        assert_eq!(c.query_row::<String, _, _>("SELECT state FROM conoti_reply WHERE sched IS NOT NULL AND device = 'acc1'", [], |r| r.get(0)).unwrap(), "confirm");
+        // 폰 답도(받을 때)
+        let v = conoti::accept_reply(&c, "acc1", true, S1, None, "해 줘", "rid-acc-0002", &[], None).unwrap();
+        assert_eq!(v["state"], "confirm");
+        // QR 기기는 지금 동작(바로 전달 대기)
+        c.execute("INSERT INTO relay_device (pid, name, phone_pub, can_reply, can_manage, can_schedule, created_at) VALUES ('qr1', '폰', 'ff', 1, 0, 1, 't')", []).unwrap();
+        let v = conoti::accept_reply(&c, "qr1", true, S1, None, "해 줘", "rid-qr-00001", &[], None).unwrap();
+        assert_eq!(v["state"], "delivering");
+        // "전권 세션 바로 전달"을 켠 계정 기기는 PC 확인 없이
+        crate::relay::grants::pc_set_bypass_direct(&c, "acc1", true).unwrap();
+        let v = conoti::accept_reply(&c, "acc1", true, S1, None, "해 줘", "rid-acc-0003", &[], None).unwrap();
+        assert_eq!(v["state"], "delivering");
+    }
+
     #[test]
     fn scheduled_lines_never_launch_offline_sessions_even_with_resume_setting_on() {
         // 예약 줄 + 꺼진 세션 → 이어서 실행하지 않고 실패(파이프라인은 거절 → sync 가 held 로 알린다)
@@ -2724,7 +2885,7 @@ mod tests {
             c.query_row("SELECT COUNT(*) FROM conoti_reply", [], |r| r.get(0)).unwrap(),
         );
         db::migrate(&c).unwrap();
-        assert_eq!(db::get_meta(&c, "schema_version").as_deref(), Some("14"));
+        assert_eq!(db::get_meta(&c, "schema_version").as_deref(), Some(&*db::SCHEMA_VERSION.to_string()), "v14 단계 뒤 최신까지");
         let has: i64 = c.query_row("SELECT COUNT(*) FROM pragma_table_info('conoti_reply') WHERE name = 'sched'", [], |r| r.get(0)).unwrap();
         assert_eq!(has, 1);
         for t in ["schedule", "schedule_run", "schedule_att", "quiet_window", "busy_rule", "sched_allow"] {
@@ -2745,7 +2906,7 @@ mod tests {
         db::migrate(&c).unwrap();
         // 새 DB 는 처음부터 v14
         let fresh = mem();
-        assert_eq!(db::get_meta(&fresh, "schema_version").as_deref(), Some("14"));
+        assert_eq!(db::get_meta(&fresh, "schema_version").as_deref(), Some(&*db::SCHEMA_VERSION.to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

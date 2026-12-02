@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Check, Copy } from "lucide-react";
 import { api, type About } from "../api";
+import { quiet } from "../quiet";
+import { DiagCopy } from "./DiagCopy";
 
 /** 문제 신고에 붙여 넣을 한 줄 — 버전·빌드 시각(UTC 그대로)·스키마 버전만(경로·계정 등 개인 정보 없음) */
 export function aboutReport(a: About): string {
-  return `AI Inbox v${a.version} · 빌드 ${a.build_time} UTC · DB 스키마 v${a.schema_version}`;
+  return `Conoti AI v${a.version} · 빌드 ${a.build_time} UTC · DB 스키마 v${a.schema_version}`;
 }
 
 /** 빌드 시각은 UTC "YYYY-MM-DD HH:mm"(build.rs — CI 러너·빌드한 PC 의 시간대와 무관) → 이 PC 의 시간대로. 형식이 다르면 그대로 */
@@ -26,7 +28,7 @@ function shortBuild(t: string): string {
 export function useAbout(): About | null {
   const [about, setAbout] = useState<About | null>(null);
   useEffect(() => {
-    api.about().then(setAbout).catch(() => {});
+    api.about().then(setAbout).catch(quiet("앱 정보"));
   }, []);
   return about;
 }
@@ -77,15 +79,16 @@ export function AboutBadge({ toast }: { toast: (m: string) => void }) {
   if (!about) return null;
   return (
     <div className="about-wrap" ref={wrap}>
-      <button className="about-badge" onClick={() => setOpen((o) => !o)} title="AI Inbox 정보 — 버전·빌드 시각" aria-expanded={open}>
+      <button className="about-badge" onClick={() => setOpen((o) => !o)} title="Conoti AI 정보 — 버전·빌드 시각" aria-expanded={open}>
         <span className="about-ver">v{about.version}</span>
         <span className="about-build">{`\u00a0·\u00a0빌드\u00a0${shortBuild(about.build_time)}`}</span>
       </button>
       {open && (
-        <div className="about-pop" role="dialog" aria-label="AI Inbox 정보">
-          <h4>AI Inbox 정보</h4>
+        <div className="about-pop" role="dialog" aria-label="Conoti AI 정보">
+          <h4>Conoti AI 정보</h4>
           <AboutRows about={about} />
           <CopyReport about={about} toast={toast} />
+          <DiagCopy toast={toast} />
         </div>
       )}
     </div>

@@ -1,5 +1,5 @@
 //! 세션에 말을 넣는 방법을 고른다 — 데스크톱 입력창과 폰 답이 같은 길을 쓴다.
-//!   1. 세션이 AI Inbox 채널과 함께 실행 중 → 채널로
+//!   1. 세션이 Conoti AI 채널과 함께 실행 중 → 채널로
 //!   2. 실행 중인 세션(터미널·백그라운드)에 대기 훅(`ai-inbox wake`, asyncRewake)이 붙어 있음 → 세션이 쉬는 중이면 바로,
 //!      일하는 중이면 끝날 때까지 기다렸다가 넣는다. 대기 훅이 아직 없으면 설정 파일 수정 시각을 갱신해 다시 잇는다(ConfigChange)
 //!   3. 대기 훅 없는 백그라운드 세션이 쉬는 중 → 멈추고 `claude --bg --resume <세션> "<말>"`
@@ -199,10 +199,13 @@ impl conoti::Deliver for LocalDeliver {
     }
 
     fn deliver_opts(&self, t: &conoti::Target, reply_id: &str, text: &str, opts: conoti::Opts) -> Outcome {
-        // 예약에서 온 말은 꺼진 세션·쉬는 백그라운드 세션을 이어서 실행하지 않는다 — 폰 답을 위해 켜 둔 설정(bg_resume)이 있어도(못 받으면 알림만)
-        let may_launch = !opts.scheduled && (opts.from_desktop || self.bg_resume);
+        // 예약에서 온 말은 꺼진 세션·쉬는 백그라운드 세션을 이어서 실행하지 않는다 — 폰 답을 위해 켜 둔 설정(bg_resume)이 있어도(못 받으면 알림만).
+        // 오프라인 스위치가 켜져 있어도 띄우지 않는다(실행 중인 세션에 넣기는 그대로)
+        let launch = launch_policy(opts.scheduled, opts.from_desktop, self.bg_resume);
+        let may_launch = launch.is_ok();
+        let no_launch = launch.err().unwrap_or(OFFLINE_TEXT);
         if crate::codex::is_codex(&t.session_id) {
-            return deliver_codex(t, text, may_launch);
+            return deliver_codex(t, text, may_launch, no_launch);
         }
         match route(&t.session_id) {
             Route::Channel => match channel::hand_over(&t.session_id, reply_id, text, Duration::from_secs(6)) {
@@ -222,8 +225,12 @@ impl conoti::Deliver for LocalDeliver {
             }
             Route::Terminal => Outcome::Fail(TERMINAL_TEXT.into()),
             Route::Busy(w) => Outcome::Busy(busy_note(&t.session_id, &w)),
-            Route::Idle if !may_launch => Outcome::Fail(OFFLINE_TEXT.into()),
+            Route::Idle if !may_launch => Outcome::Fail(no_launch.into()),
             Route::Idle => {
+                // 이어서 실행은 말을 명령줄 인자로 넘긴다 — 민감 칸이 든 답이면 세션을 멈추기 전에 거절
+                if let Err(e) = argv_ok(text) {
+                    return Outcome::Fail(e);
+                }
                 // 쉬는 백그라운드 세션: 멈춘 뒤(대화는 남는다) 같은 ID 로 이어서 실행.
                 // 백그라운드 관리자가 "실행 중"으로 아는 동안 이어서 실행하면 복사본 세션이 생긴다(실측) — 완전히 멈출 때까지 본다
                 stop_session(&t.session_id);
@@ -239,7 +246,7 @@ impl conoti::Deliver for LocalDeliver {
                     Err(e) => Outcome::Fail(e),
                 }
             }
-            Route::Ended if !may_launch => Outcome::Fail(OFFLINE_TEXT.into()),
+            Route::Ended if !may_launch => Outcome::Fail(no_launch.into()),
             Route::Ended if daemon_active(&t.session_id) => Outcome::Wait("백그라운드 세션이 아직 멈추는 중".into()),
             Route::Ended => match resume_in_background(t, text) {
                 Ok(()) => Outcome::Done("꺼진 세션을 백그라운드로 이어서 실행".into()),
@@ -249,8 +256,21 @@ impl conoti::Deliver for LocalDeliver {
     }
 }
 
+/// 꺼진·쉬는 세션을 이어서 실행해도 되나 — 안 되면 그 까닭(화면·폰에 보이는 고정 문구).
+/// 오프라인 스위치가 켜져 있으면 띄우지 않는다(AI CLI 는 바깥 서버를 부른다) · 예약 말은 띄우지 않는다 · 그 밖은 데스크톱에서 보낸 말이거나 폰 답 이어서 실행을 켰을 때만
+fn launch_policy(scheduled: bool, from_desktop: bool, bg_resume: bool) -> Result<(), &'static str> {
+    if !crate::net_gate::allowed() {
+        return Err(crate::net_gate::NOTE);
+    }
+    if !scheduled && (from_desktop || bg_resume) {
+        Ok(())
+    } else {
+        Err(OFFLINE_TEXT)
+    }
+}
+
 /// Codex 세션에 넣기. 이미지는 글 끝의 경로 목록과 함께 `--image` 로도 넘긴다(Codex 가 바로 본다).
-fn deliver_codex(t: &conoti::Target, text: &str, may_launch: bool) -> Outcome {
+fn deliver_codex(t: &conoti::Target, text: &str, may_launch: bool, no_launch: &str) -> Outcome {
     let images = crate::attach::block_paths(text);
     match codex_route(&t.session_id) {
         Route::Busy(_) => Outcome::Busy("앞 작업이 끝나면 보냅니다".into()),
@@ -261,7 +281,7 @@ fn deliver_codex(t: &conoti::Target, text: &str, may_launch: bool) -> Outcome {
             Ok(()) => Outcome::Done("실행 중인 Codex 세션에 전달".into()),
             Err(e) => Outcome::Fail(e),
         },
-        Route::Ended if !may_launch => Outcome::Fail(OFFLINE_TEXT.into()),
+        Route::Ended if !may_launch => Outcome::Fail(no_launch.into()),
         Route::Ended => {
             let Some(cwd) = t.cwd.as_deref().map(Path::new).filter(|d| d.is_dir()) else {
                 return Outcome::Fail("세션 작업 폴더가 없음".into());
@@ -342,11 +362,15 @@ fn npm_claude_exe(npm_dir: &Path) -> Option<PathBuf> {
     cands.into_iter().find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 1 << 20))
 }
 
+/// Windows 의 npm 래퍼(.cmd/.bat)로 띄우는 명령인가 — 여러 줄 인자를 넘길 수 없다(모델 호출은 지침을 파일로 넘긴다 — `llm::run_claude_with`)
+pub(crate) fn batch_wrapper(c: &Command) -> bool {
+    cfg!(windows) && Path::new(c.get_program()).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
 /// Windows 에서 npm 래퍼(.cmd/.bat)로는 줄바꿈이 든 인자를 넘길 수 없다(Rust 가 InvalidInput 으로 거절한다) — 부르기 전에 알아듣게 막는다
 pub(crate) fn multiline_ok(c: &Command) -> Result<(), String> {
-    let wrapper = Path::new(c.get_program()).extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
     let multiline = c.get_args().any(|a| a.to_string_lossy().contains(['\n', '\r']));
-    if cfg!(windows) && wrapper && multiline {
+    if batch_wrapper(c) && multiline {
         return Err("Windows 에서는 npm 래퍼(claude.cmd)로 여러 줄 말을 넘길 수 없습니다 — claude.exe 가 있는 설치(네이티브 설치, 또는 설치 스크립트를 건너뛰지 않은 npm 설치)가 필요합니다".into());
     }
     Ok(())
@@ -407,7 +431,7 @@ pub(crate) fn output_within(mut c: Command, limit: Duration) -> Option<std::proc
 
 /// Claude Code 의 백그라운드 관리자(`claude agents --json`)가 이 세션을 아직 실행 중으로 아는가.
 /// 알 수 없으면(옛 버전·시간 초과) false — 등록부 확인만으로 간다.
-fn daemon_active(session_id: &str) -> bool {
+pub(crate) fn daemon_active(session_id: &str) -> bool {
     let Ok(mut c) = claude_cmd() else { return false };
     c.args(["agents", "--json"]);
     let Some(out) = output_within(c, Duration::from_secs(8)) else { return false };
@@ -441,9 +465,22 @@ fn launch_error(out: &std::process::Output) -> String {
     format!("claude 가 종료 코드 {:?} 로 끝남 {}", out.status.code(), crate::text::clip(line, 160))
 }
 
+/// 명령줄 인자로 넘겨도 되는 글인가 — 인자는 이 PC 의 다른 사용자 프로세스도 `ps` 로 볼 수 있다.
+/// `claude --bg` 는 말을 표준입력·파일로 받는다고 알리지 않으므로(`claude --help`, 2.1.288 — 인자 `[prompt]` 뿐) 민감 칸이 든 답은 이 길로 넣지 않는다
+pub(crate) fn argv_ok(text: &str) -> Result<(), String> {
+    if crate::prompt::has_secret_answer(text) {
+        return Err(ARGV_SECRET.into());
+    }
+    Ok(())
+}
+
+/// 민감 칸이 든 답을 명령줄 인자로만 넣을 수 있을 때의 안내 — 답 카드의 "보내지 못함"에 그대로 보인다(카드에서 고쳐 다시 보내기).
+/// 입력창으로 다시 치게 하지 않는다(그 길은 민감 표시·가림 없이 같은 인자 길로 나간다)
+pub(crate) const ARGV_SECRET: &str = "민감 칸이 든 답은 지금 세션 종류로는 보낼 수 없습니다 — 세션을 다시 열거나 값을 빼고 보내세요(꺼진 세션을 이어서 실행하는 길은 말을 명령줄 인자로 넘겨 이 PC 의 다른 프로세스 목록에 보일 수 있습니다. 세션을 터미널에서 열어 두면 답 카드에서 그대로 다시 보낼 수 있습니다)";
+
 /// 넣을 글은 머리말로 시작해야 한다 — 인자로 넘길 때 `-` 로 시작해 옵션으로 읽히는 일이 없게
 fn safe_prompt(text: &str) -> Result<(), String> {
-    if text.starts_with(conoti::REPLY_HEADER) || text.starts_with(conoti::INBOX_HEADER) || text.starts_with(conoti::SCHED_HEADER) {
+    if conoti::has_app_header(text) {
         Ok(())
     } else {
         Err("머리말 없는 글은 넣지 않습니다".into())
@@ -455,11 +492,26 @@ fn resume_in_background(t: &conoti::Target, text: &str) -> Result<(), String> {
         return Err("세션 ID 형식 오류".into());
     }
     safe_prompt(text)?;
+    argv_ok(text)?;
     let cwd = t.cwd.clone().filter(|d| Path::new(d).is_dir()).ok_or("세션 작업 폴더가 없음")?;
     // 셸을 거치지 않고 인자로 직접 넘긴다(본문이 셸에 해석되지 않는다).
-    // 권한 모드는 지정하지 않는다 = 사용자의 기본 설정. 승인이 필요하면 세션이 멈추고 `claude attach` 로 연다.
+    // 권한 모드·모델은 설정 "CLI 설정 따르기"(`cli_prefs` — 기본 켬: 옵션 없이 CLI 설정 그대로)와 항목별 덮어쓰기를 따른다.
+    // 따르기를 끄면 이전처럼 세션 마지막 모드로 고정(전부 허용·모름은 default). 승인이 필요하면 세션이 멈추고 `claude attach` 로 연다.
+    // 세션 제어(`session_ctl`, 0.14.0)의 이 세션 덮어쓰기(모드·모델·effort)가 전역 설정보다 앞선다
+    let (prefs, last, ctl_set) = match db::open(&paths::db_path()) {
+        Ok(conn) => {
+            let ov = crate::session_ctl::load(&conn, &t.session_id);
+            let set = !ov.is_empty();
+            (
+                crate::session_ctl::layered(crate::cli_prefs::load(&conn), &ov, crate::session_ctl::Agent::Claude),
+                crate::sched::last_permission_mode(&conn, &t.session_id),
+                set,
+            )
+        }
+        Err(_) => (crate::cli_prefs::CliPrefs::inherit(), None, false),
+    };
     let mut c = claude_cmd()?;
-    c.current_dir(cwd).args(["--bg", "--resume", &t.session_id, text]);
+    c.current_dir(cwd).args(resume_args(&t.session_id, &prefs, last.as_deref(), text));
     multiline_ok(&c)?;
     let out = c.output().map_err(|e| format!("claude 실행 실패: {e}"))?;
     if !out.status.success() {
@@ -470,6 +522,10 @@ fn resume_in_background(t: &conoti::Target, text: &str) -> Result<(), String> {
     if short != short_of(&t.session_id) {
         // 원래 세션이 아직 실행 중이라 복사본이 생겼다 — 복사본은 멈추고 다음에 다시 (말은 복사본에서 이미 시작됐을 수 있다)
         stop_background(&short);
+        if ctl_set {
+            // `--bg` 로 돈 세션을 다른 옵션으로 이으면 Claude Code 가 복사본을 만든다(2.1.296 실측) — 세션 설정을 바꾼 뒤라면 그 까닭일 수 있다
+            return Err("복사본이 생겨 멈췄습니다 — 이 세션의 세션 설정(모드·모델·effort)을 바꾼 뒤라 Claude Code 가 새 ID 로 이으려 했을 수 있습니다. 세션 설정을 되돌리거나 터미널에서 이어 가세요".into());
+        }
         return Err("세션이 아직 실행 중이라 복사본이 생겨 멈췄습니다 — 잠시 뒤 다시 보내세요".into());
     }
     if let Ok(conn) = db::open(&paths::db_path()) {
@@ -478,22 +534,66 @@ fn resume_in_background(t: &conoti::Target, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// "CLI 설정 따르기"를 끈 사람의 이어 실행 권한 모드(이전 방식). `claude --resume` 은 세션의 권한 모드를 **되살리지 않고**
+/// 사용자 기본값(settings `permissions.defaultMode`)을 쓴다(Claude Code 2.1.287 번들의 경고 문구 "--resume does not restore permissionMode")
+/// — 옵션을 빼면(따르기 켬 — 0.14.0 기본) 세션이 쓰던 모드가 아니라 CLI 설정의 모드로 돈다(SECURITY.md). 따르기를 끄면:
+/// 훅이 남긴 그 세션의 마지막 모드가 default·plan·acceptEdits·dontAsk·auto 면 그 값, 전부 허용(bypassPermissions)·알 수 없음은
+/// **가장 좁은 기본값 `default`**(승인이 필요하면 멈추고 `claude attach` 로 연다). 전권 우회 옵션은 어떤 경우에도 앱이 붙이지 않는다
+pub(crate) fn resume_mode(last: Option<&str>) -> &'static str {
+    match last {
+        Some("plan") => "plan",
+        Some("acceptEdits") => "acceptEdits",
+        Some("dontAsk") => "dontAsk",
+        Some("auto") => "auto",
+        // default(새 이름 manual) · bypassPermissions · 모름
+        _ => "default",
+    }
+}
+
+/// `claude --bg [--permission-mode <모드>] [--model <모델>] --resume <세션> <말>` 의 인자(실행 파일 뒤) — 옵션은 `cli_prefs` 가 정한다
+/// (따르기 켬 · 덮어쓰기 없음이면 `--bg --resume <세션> <말>` 뿐)
+pub(crate) fn resume_args(session_id: &str, prefs: &crate::cli_prefs::CliPrefs, last_mode: Option<&str>, text: &str) -> Vec<String> {
+    let mut a = vec!["--bg".to_string()];
+    a.extend(crate::cli_prefs::claude_flags(prefs, crate::cli_prefs::claude_resume_mode(prefs, last_mode)));
+    a.extend(["--resume".to_string(), session_id.to_string(), text.to_string()]);
+    a
+}
+
+/// 새 작업 `claude --bg --name=<이름> [덮어쓰기 옵션] <말>` 의 인자(실행 파일 뒤) — 새 세션은 따르기와 상관없이 CLI 설정 그대로, 덮어쓰기만 붙는다
+pub(crate) fn start_args(name: &str, prefs: &crate::cli_prefs::CliPrefs, text: &str) -> Vec<String> {
+    let mut a = vec!["--bg".to_string(), format!("--name={name}")];
+    a.extend(crate::cli_prefs::claude_flags(prefs, prefs.claude_mode.clone()));
+    a.push(text.to_string());
+    a
+}
+
 /// 세션 이름: 할 일의 첫 줄(머리말이 이름이 되지 않게 직접 붙인다)
 pub fn task_name(body: &str) -> String {
     let line = crate::text::first_line(body.trim());
     let clean: String = line.chars().filter(|c| !c.is_control()).collect::<String>().trim_start_matches(['-', ' ']).to_string();
     let name = crate::text::clip(clean.trim(), 40);
-    if name.is_empty() { "AI Inbox 작업".into() } else { name }
+    if name.is_empty() { "Conoti AI 작업".into() } else { name }
 }
 
 /// 새 작업: 고른 폴더에서 `claude --bg --name=<이름> "<말>"`. 반환: (짧은 ID, 등록부에서 찾은 세션 ID)
+#[cfg(test)]
 pub fn start_session(cwd: &Path, name: &str, text: &str) -> Result<(String, Option<String>), String> {
+    start_session_with(cwd, name, text, &crate::session_ctl::Ov::default())
+}
+
+/// 새 작업 — 화면에서 고른 모드·모델·effort(`ov`, 비면 설정 그대로)를 붙여 띄운다. 띄운 뒤 그 값은 세션 덮어쓰기로 남겨
+/// 다음 이어 실행도 같은 옵션을 붙인다(`api::start_task` → `session_ctl::remember_task` — `--bg` 복사본이 생기지 않게)
+pub fn start_session_with(cwd: &Path, name: &str, text: &str, ov: &crate::session_ctl::Ov) -> Result<(String, Option<String>), String> {
+    // 오프라인 스위치 — 새 AI 세션(바깥 서버를 부른다)을 띄우지 않는다
+    crate::net_gate::check()?;
     safe_prompt(text)?;
+    argv_ok(text)?;
     if !cwd.is_dir() {
         return Err("폴더가 없습니다".into());
     }
     let mut c = claude_cmd()?;
-    c.current_dir(cwd).args(["--bg", &format!("--name={name}"), text]);
+    let prefs = crate::session_ctl::layered(crate::cli_prefs::load_or_inherit(), ov, crate::session_ctl::Agent::Claude);
+    c.current_dir(cwd).args(start_args(name, &prefs, text));
     multiline_ok(&c)?;
     let out = c.output().map_err(|e| format!("claude 실행 실패: {e}"))?;
     if !out.status.success() {
@@ -560,6 +660,46 @@ pub fn bg_resume_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 오프라인 스위치가 켜져 있으면 꺼진·쉬는 세션 이어서 실행도, 새 작업도 AI CLI 를 띄우지 않는다(그 까닭을 고정 문구로).
+    /// 스위치가 꺼져 있으면 지금 규칙 그대로(예약 말은 안 띄움 · 데스크톱 말이나 폰 답 이어서 실행 켬일 때만)
+    #[test]
+    fn offline_switch_launches_no_ai_cli() {
+        {
+            let _off = crate::net_gate::force(true);
+            for (sch, desk, bg) in [(false, true, false), (false, false, true), (false, true, true), (true, true, true)] {
+                assert_eq!(launch_policy(sch, desk, bg), Err(crate::net_gate::NOTE), "{sch} {desk} {bg}");
+            }
+            // 없는 폴더 — 스위치 확인이 먼저라 CLI 를 찾지도 않는다(확인을 빼면 "폴더가 없습니다")
+            let none = std::env::temp_dir().join("ai-inbox-offline-none-0f3c");
+            assert_eq!(start_session_with(&none, "t", "안녕", &crate::session_ctl::Ov::default()).unwrap_err(), crate::net_gate::NOTE);
+        }
+        let _on = crate::net_gate::force(false);
+        assert_eq!(launch_policy(false, true, false), Ok(()));
+        assert_eq!(launch_policy(false, false, true), Ok(()));
+        assert_eq!(launch_policy(false, false, false), Err(OFFLINE_TEXT));
+        assert_eq!(launch_policy(true, true, true), Err(OFFLINE_TEXT), "예약 말은 띄우지 않는다");
+    }
+
+    /// `claude --bg` 는 말을 표준입력·파일로 받는다고 알리지 않는다(`claude --help` 2.1.288 — 인자 `[prompt]` 뿐) —
+    /// 민감 칸이 든 답은 명령줄 인자(다른 사용자 프로세스의 `ps` 에 보임)로 넘기지 않는다. 민감 칸 없는 말은 그대로
+    #[test]
+    fn secret_answers_never_go_on_the_command_line() {
+        use crate::prompt::{compose_answer, Answer, QKind, Question};
+        let qs = [Question { text: "비밀번호는?".into(), kind: QKind::Text, options: vec![], required: true, secret: true }];
+        let body = conoti::wrap_desk(&compose_answer(&qs, &[Answer { text: Some("hunter2!".into()), ..Default::default() }]));
+        let e = argv_ok(&body).expect_err("민감 칸이 든 답을 인자로 넘기려 했다");
+        assert!(e.contains("민감"), "{e}");
+        assert!(argv_ok(&conoti::wrap_desk("이어서 배포해 줘")).is_ok());
+    }
+
+    /// 거절 까닭은 답 카드에 그대로 보인다 — "지금 세션 종류로는 보낼 수 없음 · 세션을 다시 열거나 값을 빼고"를 알리고,
+    /// 같은 값을 입력창에 다시 치게 하는 안내("다시 보내세요"만)는 하지 않는다(입력창으로 보내면 민감 표시·가림 없이 인자로 나간다)
+    #[test]
+    fn secret_refusal_points_back_to_the_answer_card() {
+        assert!(ARGV_SECRET.starts_with("민감 칸이 든 답은 지금 세션 종류로는 보낼 수 없습니다 — 세션을 다시 열거나 값을 빼고 보내세요"), "{ARGV_SECRET}");
+        assert!(!ARGV_SECRET.contains("입력창") && !ARGV_SECRET.ends_with("다시 보내세요"), "{ARGV_SECRET}");
+    }
 
     #[test]
     fn routes() {
@@ -673,12 +813,67 @@ mod tests {
     #[test]
     fn task_names() {
         assert_eq!(task_name("  --help 보여 줘\n둘째 줄"), "help 보여 줘");
-        assert_eq!(task_name("\n\n"), "AI Inbox 작업");
+        assert_eq!(task_name("\n\n"), "Conoti AI 작업");
     }
 
     #[test]
     fn unknown_session_is_ended() {
         assert_eq!(route("00000000-0000-0000-0000-000000000000"), Route::Ended);
+    }
+
+    /// "CLI 설정 따르기"를 끄면(이전 방식) `claude --resume` 이 사용자 기본값으로 넓어지지 않게 늘 명시한다 —
+    /// 세션의 마지막 모드(훅 기록)를 그대로, 전부 허용·모름은 가장 좁은 `default`. 전권 우회 옵션은 어떤 경우에도 없다
+    #[test]
+    fn resume_pins_a_permission_mode_no_wider_than_the_session_when_not_following_cli() {
+        let sid = "11111111-2222-4333-8444-555555555555";
+        let text = conoti::wrap_desk("이어서");
+        let pinned = crate::cli_prefs::CliPrefs { follow: false, ..Default::default() };
+        let mode_of = |last: Option<&str>| {
+            let a = resume_args(sid, &pinned, last, &text);
+            let i = a.iter().position(|x| x == "--permission-mode").unwrap_or_else(|| panic!("권한 모드를 늘 명시: {a:?}"));
+            a[i + 1].clone()
+        };
+        for (last, want) in [
+            (Some("default"), "default"),
+            (Some("plan"), "plan"),
+            (Some("acceptEdits"), "acceptEdits"),
+            (Some("dontAsk"), "dontAsk"),
+            (Some("auto"), "auto"),
+            (Some("manual"), "default"),
+            (Some("bypassPermissions"), "default"),
+            (Some("somethingNew"), "default"),
+            (None, "default"),
+        ] {
+            assert_eq!(mode_of(last), want, "{last:?}");
+        }
+        for last in [None, Some("bypassPermissions"), Some("acceptEdits")] {
+            let a = resume_args(sid, &pinned, last, &text);
+            assert!(a.iter().all(|x| !x.contains("dangerously") && !x.contains("allowedTools") && x != "bypassPermissions"), "{a:?}");
+            assert_eq!(&a[..1], ["--bg"]);
+            assert_eq!(a[a.len() - 3..], ["--resume".to_string(), sid.to_string(), text.clone()], "말은 맨 끝, 세션 ID 는 --resume 의 값");
+        }
+    }
+
+    /// CLI 설정 따르기(0.14.0 기본): 옵션 없이 `--bg --resume <세션> <말>` — 세션 마지막 모드가 무엇이든 앱이 모드·모델을 붙이지 않는다.
+    /// 덮어쓰기는 따르기와 상관없이 앞서고, 전권 옵션은 덮어쓰기로도 붙지 않는다
+    #[test]
+    fn resume_follows_cli_settings_by_default_and_overrides_win() {
+        let sid = "11111111-2222-4333-8444-555555555555";
+        let text = conoti::wrap_desk("이어서");
+        let inherit = crate::cli_prefs::CliPrefs::inherit();
+        for last in [None, Some("bypassPermissions"), Some("plan"), Some("default")] {
+            assert_eq!(resume_args(sid, &inherit, last, &text), ["--bg", "--resume", sid, &text], "{last:?}");
+        }
+        let over = crate::cli_prefs::CliPrefs { follow: true, claude_mode: Some("plan".into()), claude_model: Some("haiku".into()), ..Default::default() };
+        assert_eq!(
+            resume_args(sid, &over, Some("bypassPermissions"), &text),
+            ["--bg", "--permission-mode", "plan", "--model", "haiku", "--resume", sid, &text]
+        );
+        let pinned_over = crate::cli_prefs::CliPrefs { follow: false, claude_mode: Some("acceptEdits".into()), ..Default::default() };
+        assert_eq!(resume_args(sid, &pinned_over, Some("plan"), &text), ["--bg", "--permission-mode", "acceptEdits", "--resume", sid, &text]);
+        // 새 작업: 따르기 끔이어도 새 세션에는 고정 모드가 없다(이전과 같음) — 덮어쓰기만
+        assert_eq!(start_args("이름", &crate::cli_prefs::CliPrefs { follow: false, ..Default::default() }, "말"), ["--bg", "--name=이름", "말"]);
+        assert_eq!(start_args("이름", &over, "말"), ["--bg", "--name=이름", "--permission-mode", "plan", "--model", "haiku", "말"]);
     }
 
     /// 실제 claude 로 새 작업 → 일하는 중 대기 → 쉬면 멈추고 이어서 실행까지(신뢰한 폴더가 필요하다).

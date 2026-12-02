@@ -63,12 +63,19 @@ export function ScheduleList({ sessionId, onClose, onOpenSession, toast }: Props
   useEffect(() => {
     load();
     const un = listen("sched-changed", load);
+    // 30초 폴링은 값이 같아도 새로 그린다 — "N분 뒤" 같은 남은 시간 표시가 이 폴링으로 갱신된다(값 비교로 막지 않는다)
     const t = setInterval(load, 30_000);
     return () => {
       clearInterval(t);
       un.then((f) => f());
     };
   }, [load]);
+  // Esc 로 닫기 — 설정·기록 창과 같게. 고치기 창이 떠 있으면 그 창만 닫힌다(그쪽이 Esc 를 받는다)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !edit && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, edit]);
 
   const act = async (id: string, op: "send" | "drop") => {
     setBusy(id);
@@ -159,7 +166,7 @@ export function ScheduleList({ sessionId, onClose, onOpenSession, toast }: Props
         {items === null && <p className="set-note">불러오는 중…</p>}
         {items && items.length === 0 && (
           <p className="set-note">
-            걸려 있는 예약이 없습니다. 세션 아래 입력창의 <Clock size={13} /> 버튼으로, 쓴 말을 정한 시각에 보내도록 예약할 수 있습니다. 예약은 이 PC 의 AI Inbox 가 켜져 있을 때만 전달됩니다.
+            걸려 있는 예약이 없습니다. 세션 아래 입력창의 <Clock size={13} /> 버튼으로, 쓴 말을 정한 시각에 보내도록 예약할 수 있습니다. 예약은 이 PC 의 Conoti AI 가 켜져 있을 때만 전달됩니다.
           </p>
         )}
         {held.length > 0 && (

@@ -1,0 +1,116 @@
+/* 다크 테마 — tokens.css 의 색 토큰만 다시 정한다(모서리·간격·글자·움직임은 그대로).
+   켜는 곳: <html data-scheme="dark">. 시스템 따라가기·라이트·다크 중 고른 값을 public/theme-boot.js(첫 그림 전)와
+   src/theme/useTheme.ts(바꿀 때·시스템이 바뀔 때)가 data-scheme 으로 풀어 건다 — 그래서 토큰 정의는 여기 한 벌뿐이다.
+   톤: 라이트의 코르크·크림·오크를 그대로 어둡게 — 바탕은 짙은 나무색, 오크 바는 한 단계 어둡게, 의미색 글자는 밝게.
+   본문 글자 대비 4.5:1 이상은 tests/theme.test.ts 가 이 파일 값으로 계산해 확인한다(색 쌍 목록은 그 시험에). */
+
+:root[data-scheme="dark"] {
+  /* ── 오크 바 — 흰 글씨(9.4:1) ── */
+  --bar: #5e4029;
+  --on-bar: #ffffff;
+  --on-bar-line: rgba(255, 255, 255, 0.45);
+  --bar-hover: rgba(255, 240, 220, 0.1);
+  --bar-press: rgba(255, 240, 220, 0.16);
+  --bar-grip: rgba(255, 255, 255, 0.35);
+  --bar-grip-hover: rgba(255, 255, 255, 0.8);
+  --bar-edge: rgba(0, 0, 0, 0.45);
+
+  /* ── 표면: 캔버스 < 종이 < 틴트 — 입력칸은 종이보다 한 단계 깊게 ── */
+  --canvas: #1b1612;
+  --paper: #241e19;
+  --paper-line: #362d25;
+  --tint: #2d261f;
+  --wood: #3b3027;
+  --track: #2f2821;
+  --input: #1e1915;
+  --code: #2a231d;
+  --line: #3a3129;
+  --line-strong: #4d4135;
+
+  /* ── 잉크 ── */
+  --ink: #f1e7d8;
+  --ink-2: #cfbfaa;
+  --ink-3: #b4a28c;
+  --hint: #a89680;
+
+  /* ── 오크 ── */
+  --brand: #9c6b43; /* 채움(흰 글자 4.57:1) */
+  --brand-ink: #dcab7c; /* 어두운 바탕 위 오크 글자 */
+  --brand-hover: #7e5430;
+  --on-brand: #ffffff;
+  --me: #7e5430; /* 내 요청 말풍선(흰 글자 6.6:1) */
+  --me-ink: #ffffff;
+  --me-meta: #ffffff;
+
+  /* ── 의미색: 채움은 흰 글자 4.5:1 을 지키고, 글자(-ink)는 어두운 바탕 위에서 밝게 ── */
+  --unread: #b1492f;
+  --unread-ink: #f0937a;
+  --danger: #b1492f;
+  --danger-ink: #f0937a;
+  --danger-bg: #3b2119;
+  --danger-line: #6e3527;
+  --live: #6f9c67;
+  --live-ink: #9fcf95;
+  --live-bg: #1f2a1c;
+  --attn: #c0822e;
+  --attn-ink: #e8b86f;
+  --attn-bg: #33271a;
+  --attn-line: #6b4f2a;
+  --attn-fill: #8a5a14;
+  --on-attn: #ffffff;
+  --ai: #9b78a5;
+  --ai-ink: #d3b3db;
+  --ai-bg: #2c2230;
+  --ai-line: #5c4766;
+  --dot-idle: #6b5d4c;
+  --must: #b1492f;
+  --must-ink: #f0937a;
+  --must-bg: #3a2019;
+  --must-line: #74372a;
+  --on-must: #ffffff;
+
+  /* ── 깊이: 어두운 바탕에선 그림자를 더 진하게 ── */
+  --shadow-card: 0 8px 20px rgba(0, 0, 0, 0.35);
+  --shadow-float: 0 4px 14px rgba(0, 0, 0, 0.45);
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --focus: #d39a66; /* 포커스 링 — 종이·캔버스·입력 위 6.7:1 이상 */
+
+  /* ── 요청별 diff — 더함·뺌 표시 글자와 줄 바탕(diff.css 는 라이트 값을 직접 쓴다) ── */
+  --diff-add-ink: #7ccf8a;
+  --diff-del-ink: #ff8f87;
+  --diff-add-bg: rgba(124, 207, 138, 0.14);
+  --diff-del-bg: rgba(255, 143, 135, 0.14);
+
+  /* 입력칸·스크롤바·선택 상자도 어둡게 */
+  color-scheme: dark;
+}
+
+/* ── 토큰을 쓰지 않는 몇 곳 ── */
+:root[data-scheme="dark"] .df-stat .add,
+:root[data-scheme="dark"] .df-row.add .df-sign,
+:root[data-scheme="dark"] .df-half.add .df-sign {
+  color: var(--diff-add-ink);
+}
+:root[data-scheme="dark"] .df-stat .del,
+:root[data-scheme="dark"] .df-row.del .df-sign,
+:root[data-scheme="dark"] .df-half.del .df-sign {
+  color: var(--diff-del-ink);
+}
+:root[data-scheme="dark"] .df-row.add,
+:root[data-scheme="dark"] .df-half.add {
+  background: var(--diff-add-bg);
+}
+:root[data-scheme="dark"] .df-row.del,
+:root[data-scheme="dark"] .df-half.del {
+  background: var(--diff-del-bg);
+}
+/* 내 말풍선 안 인용 막대 — 오크 위 어두운 덧칠은 그대로 두고 경계만 보이게 */
+:root[data-scheme="dark"] .user:not(.pending) .quote-block {
+  background: rgba(0, 0, 0, 0.22);
+}
+/* "넓은 규칙" 배지 — 라이트는 채움색(--danger)이 종이 위 5.3:1 이라 그대로 두고, 다크 종이 위(3.0:1)만 글자 토큰으로 */
+:root[data-scheme="dark"] .pc-always-badge {
+  color: var(--danger-ink);
+}
+/* 이미지·QR 은 원래 색 그대로(QR 은 App.css 에서 순백 바탕 — 읽히려면 밝아야 한다) */

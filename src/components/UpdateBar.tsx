@@ -124,7 +124,7 @@ export function WhatsNew({ version, notes, onClose }: { version: string; notes: 
     <div className="modal-back" role="dialog" aria-modal="true" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
         <header className="modal-head">
-          <h2>AI Inbox {version}로 업데이트됐습니다</h2>
+          <h2>Conoti AI {version}로 업데이트됐습니다</h2>
           <button className="icon-btn" title="닫기" onClick={onClose}>
             <X size={18} />
           </button>

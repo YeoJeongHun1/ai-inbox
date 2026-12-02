@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Check, Plus, Tag as TagIcon, X } from "lucide-react";
 import { api, filterActive, NO_FILTER, type TagFilter, type TagInfo, type TurnTag } from "../api";
 import { tagColor, toggleTag, toggleUntagged, useTags } from "../tags";
+import { quiet } from "../quiet";
 
 export function TagDot({ tag }: { tag: TagInfo | undefined }) {
   return <span className="tag-dot" style={{ background: tagColor(tag) }} aria-hidden />;
@@ -13,7 +14,7 @@ export function TagBadges({ tags, onChanged, turnId }: { tags: TurnTag[]; turnId
   const shown = tags.filter((t) => byId.has(t.id));
   if (!shown.length) return null;
   const decide = async (tagId: number, accept: boolean) => {
-    await api.tagAiDecide(turnId, tagId, accept).catch(() => {});
+    await api.tagAiDecide(turnId, tagId, accept).catch(quiet("AI 태그 제안 답"));
     onChanged();
   };
   return (

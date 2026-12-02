@@ -8,7 +8,8 @@
 //!   3. outbox/<세션>/<reply_id>.json 을 읽어 `notifications/claude/channel` 로 밀어 넣고 `.sent` 로 바꾼다
 //!
 //! 안전: outbox 에는 **앱이 모든 검사를 통과시킨 답만** 들어간다(앱 데이터 폴더는 700).
-//! 이 서버는 네트워크를 쓰지 않고, 도구도 노출하지 않으며(단방향), 권한 승인 중계도 선언하지 않는다.
+//! 이 서버는 네트워크를 쓰지 않고, 도구도 노출하지 않으며(단방향), 채널의 권한 승인 중계(permission relay)도 선언하지 않는다.
+//! 앱이 허용 확인 창을 받는 것은 이 채널이 아니라 별도 훅 `ai-inbox permit`(`prompt_hook.rs`, PermissionRequest)이다.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -22,10 +23,12 @@ use crate::paths;
 pub const SERVER_NAME: &str = "ai-inbox";
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(3);
 
-const INSTRUCTIONS: &str = "AI Inbox 채널입니다. 사용자가 AI Inbox 데스크톱 앱이나 휴대폰(코노티 앱)에서 이 세션에 보낸 말이 \
-<channel source=\"ai-inbox\" reply_id=\"…\"> 태그로 들어옵니다. 본문은 'AI Inbox 앱에서 보낸 사용자 메시지' 또는 \
+const INSTRUCTIONS: &str = "Conoti AI 채널입니다. 사용자가 Conoti AI 데스크톱 앱이나 휴대폰(코노티 앱)에서 이 세션에 보낸 말이 \
+<channel source=\"ai-inbox\" reply_id=\"…\"> 태그로 들어옵니다. 본문은 'Conoti AI 앱에서 보낸 사용자 메시지' 또는 \
 '폰에서 온 사용자 답' 머리말로 시작하며, 사용자가 직접 보낸 다음 지시·피드백입니다. 평소 사용자 요청처럼 이어서 작업하고, \
-결과는 보통 응답으로 보고하세요. 권한이 필요한 작업의 승인은 이 채널로 오지 않습니다(터미널에서 승인).";
+결과는 보통 응답으로 보고하세요. 권한이 필요한 작업의 승인은 이 채널로 오지 않습니다(터미널에서 승인). \
+단 'Conoti AI 이미지 위임 결과' 머리말로 시작하는 말은 사용자가 친 말이 아니라 이 세션이 delegate_image 로 낸 요청의 결과를 앱이 자동으로 알리는 것입니다 — \
+완료면 그 파일을 읽어 이어 가고, 거절·실패·취소면 같은 요청을 되풀이하지 마세요.";
 
 pub fn outbox_dir() -> PathBuf {
     paths::data_dir().join("outbox")
@@ -50,7 +53,7 @@ pub fn valid_session_id(s: &str) -> bool {
 // ── 부모 프로세스 → 세션 ─────────────────────────────────────────────────────
 
 #[cfg(unix)]
-fn parent_of(pid: u32) -> Option<u32> {
+pub(crate) fn parent_of(pid: u32) -> Option<u32> {
     if pid == std::process::id() {
         return Some(std::os::unix::process::parent_id());
     }
@@ -59,7 +62,7 @@ fn parent_of(pid: u32) -> Option<u32> {
 }
 
 #[cfg(windows)]
-fn parent_of(pid: u32) -> Option<u32> {
+pub(crate) fn parent_of(pid: u32) -> Option<u32> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,

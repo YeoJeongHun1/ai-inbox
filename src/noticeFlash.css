@@ -1,0 +1,20 @@
+/* 알림 뒤 앱으로 돌아왔지만 옮기지 않았을 때 — 목록에서 그 세션을 잠깐 표시(noticePolicy.ts · FLASH_MS 와 맞춘다) */
+.session.notice-flash {
+  animation: notice-flash 1.2s var(--ease) 2;
+}
+@keyframes notice-flash {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 0 transparent;
+  }
+  40% {
+    background: var(--tint);
+    box-shadow: inset 3px 0 0 var(--brand), 0 0 0 1px var(--brand);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .session.notice-flash {
+    animation: none;
+    box-shadow: inset 3px 0 0 var(--brand), 0 0 0 1px var(--brand);
+  }
+}

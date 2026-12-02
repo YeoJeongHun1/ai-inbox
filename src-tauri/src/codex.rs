@@ -8,8 +8,10 @@
 //!   - **열린 세션이 쉬는 중** → `codex queue --thread <id> --message <말>` — 대기열(SQLite)에 쓰면 열린 TUI 가 곧바로 가져가
 //!     새 턴으로 처리한다(쉬는 중에 넣어도, 열 때 쌓여 있어도). 일하는 중이면 Claude 쪽과 같이 끝날 때까지 기다렸다 넣는다.
 //!   - **꺼진 세션** → `codex exec resume <id> <말>` 을 백그라운드로. 같은 기록 파일에 이어 쓰고, 대기열에 남은 말도 같이 처리한다.
-//!     샌드박스는 그 스레드가 쓰던 값을 이어받되 **전권(danger-full-access)·알 수 없음이면 workspace-write 로 낮춘다**
-//!     (`-c sandbox_mode=…` — resume 은 --sandbox 를 받지 않는다). 승인 정책은 `never`(물을 사람이 없다). 권한을 넓히는 옵션은 주지 않는다.
+//!     resume 은 스레드에 남은 샌드박스가 아니라 **설정(config.toml·프로젝트 설정)의 값**을 쓰므로(보안 점검), 샌드박스와
+//!     승인 정책을 **늘 `-c` 로 명시**한다(resume 은 --sandbox 를 받지 않는다): 스레드가 쓰던 read-only·workspace-write(세부값 포함)는 그대로,
+//!     전권(danger-full-access)은 workspace-write 로 낮추고, 알 수 없으면 가장 좁은 read-only. 승인 정책은 `never`(물을 사람이 없다).
+//!     권한을 넓히는 옵션은 주지 않는다(`resume_overrides`).
 //!   - **새 작업** → `codex exec --json <말>` — 첫 줄 `thread.started` 의 `thread_id` 가 세션 ID.
 //!   - Git 저장소도 신뢰한 폴더도 아니면 exec 가 거절한다 — 사용자가 고른 폴더·이미 그 폴더에서 돌던 세션이므로 `--skip-git-repo-check` 를 준다.
 
@@ -49,7 +51,7 @@ pub fn find_codex() -> Option<PathBuf> {
 
 fn locate() -> Option<PathBuf> {
     if cfg!(debug_assertions) {
-        // 개발 빌드의 시험용만(paths.rs 의 데이터 폴더 바꾸기와 같은 규칙)
+        // 개발 빌드의 시험용만(앱의 데이터 폴더 환경변수와 같은 규칙 — 진단 명령의 AI_INBOX_DATA_DIR 는 공개 빌드에서도 받는다, paths.rs)
         if let Ok(p) = std::env::var("AI_INBOX_CODEX_BIN") {
             let p = PathBuf::from(p);
             if p.is_absolute() && p.is_file() {
@@ -342,7 +344,7 @@ pub fn exec_running(thread_id: &str) -> bool {
 
 /// 넣을 글은 머리말로 시작해야 한다 — 인자로 넘길 때 `-` 로 시작해 옵션으로 읽히는 일이 없게
 fn safe_prompt(text: &str) -> Result<(), String> {
-    if text.starts_with(crate::conoti::REPLY_HEADER) || text.starts_with(crate::conoti::INBOX_HEADER) || text.starts_with(crate::conoti::SCHED_HEADER) {
+    if crate::conoti::has_app_header(text) {
         Ok(())
     } else {
         Err("머리말 없는 글은 넣지 않습니다".into())
@@ -357,14 +359,14 @@ fn image_args(images: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// 민감 칸이 든 답을 열린 Codex 세션에 넣으려 할 때 — `codex queue` 는 말을 `--message <글>` 인자로만 받는다(`codex queue --help`, 0.159)
+const QUEUE_SECRET: &str = "민감 칸이 든 답은 지금 세션 종류로는 보낼 수 없습니다 — 세션을 다시 열거나 값을 빼고 보내세요(열린 Codex 세션의 대기열은 말을 명령줄 인자로만 받아 이 PC 의 다른 프로세스 목록에 보일 수 있습니다. Codex 를 닫은 뒤 답 카드에서 다시 보내면 표준입력으로 넘깁니다)";
+
 /// 열린 세션의 대기열에 넣는다. Codex 가 쉬는 중이면 곧바로 새 턴으로 처리한다.
 pub fn queue(thread_id: &str, text: &str, images: &[PathBuf]) -> Result<(), String> {
-    if !crate::channel::valid_session_id(thread_id) {
-        return Err("세션 ID 형식 오류".into());
-    }
-    safe_prompt(text)?;
+    let args = queue_args(thread_id, text, images)?;
     let mut c = codex_cmd()?;
-    c.arg("queue").arg(format!("--thread={thread_id}")).arg(format!("--message={text}")).args(image_args(images));
+    c.args(args);
     let out = c
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -374,6 +376,20 @@ pub fn queue(thread_id: &str, text: &str, images: &[PathBuf]) -> Result<(), Stri
         return Ok(());
     }
     Err(launch_error(&out.stderr, &out.stdout, out.status.code()))
+}
+
+/// `codex queue` 인자(검사 포함) — 세션 ID 꼴 · 머리말로 시작 · 민감 칸 없음. 실행 파일과 떼어 시험이 같은 인자로 가짜 `codex` 를 부른다
+pub fn queue_args(thread_id: &str, text: &str, images: &[PathBuf]) -> Result<Vec<String>, String> {
+    if !crate::channel::valid_session_id(thread_id) {
+        return Err("세션 ID 형식 오류".into());
+    }
+    safe_prompt(text)?;
+    if crate::prompt::has_secret_answer(text) {
+        return Err(QUEUE_SECRET.into());
+    }
+    let mut v = vec!["queue".to_string(), format!("--thread={thread_id}"), format!("--message={text}")];
+    v.extend(image_args(images));
+    Ok(v)
 }
 
 fn launch_error(stderr: &[u8], stdout: &[u8], code: Option<i32>) -> String {
@@ -396,13 +412,23 @@ fn launch_error(stderr: &[u8], stdout: &[u8], code: Option<i32>) -> String {
     format!("codex 가 종료 코드 {code:?} 로 끝남 {}", crate::text::clip(line, 160))
 }
 
-/// `codex exec --json …` 을 띄우고 첫 `thread.started` 까지 기다린다. 나머지 출력은 거두는 스레드가 흘려보낸다.
-fn spawn_exec(mut c: Command, known_thread: Option<&str>) -> Result<String, String> {
+/// `codex exec --json … -` 을 띄우고 말(`prompt`)을 **표준입력**으로 넘긴 뒤 첫 `thread.started` 까지 기다린다. 나머지 출력은 거두는 스레드가 흘려보낸다.
+/// 말을 인자로 넘기면 이 PC 의 다른 사용자 프로세스도 `ps` 로 볼 수 있다 — `codex exec [resume] … -` 는 표준입력에서 읽는다(`--help`)
+fn spawn_exec(mut c: Command, known_thread: Option<&str>, prompt: &str) -> Result<String, String> {
     let mut child = c
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("codex 실행 실패: {e}"))?;
+    if let Some(mut si) = child.stdin.take() {
+        let body = prompt.as_bytes().to_vec();
+        // 파이프가 차도 멈추지 않게 따로 쓰고 닫는다(닫아야 codex 가 말의 끝을 안다)
+        let _ = std::thread::Builder::new().name("codex-exec-in".into()).spawn(move || {
+            use std::io::Write;
+            let _ = si.write_all(&body);
+        });
+    }
     let stdout = child.stdout.take().ok_or("codex 출력 없음")?;
     let stderr = child.stderr.take();
     let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
@@ -513,18 +539,23 @@ pub fn resume(thread_id: &str, cwd: &Path, text: &str, images: &[PathBuf]) -> Re
     if !cwd.is_dir() {
         return Err("세션 작업 폴더가 없음".into());
     }
-    let mut c = codex_cmd()?;
-    // 셸을 거치지 않고 인자로 직접 넘긴다. `--` 뒤는 옵션으로 읽히지 않는다
+    let ts = thread_sandbox_in(&paths::codex_sessions_dir(), thread_id);
+    // 세션 제어(`session_ctl`)의 이 스레드 덮어쓰기(샌드박스·모델·effort)가 전역 설정보다 앞선다
+    let overrides = resume_overrides_for(&crate::session_ctl::prefs_for(thread_id, crate::session_ctl::Agent::Codex), ts.as_ref(), config_sets_sandbox());
+    // 말은 표준입력으로 — 인자에 줄바꿈이 없으니 Windows npm 래퍼(.cmd)로도 된다
+    let c = resume_command(codex_cmd_for(true)?, cwd, thread_id, &overrides, images);
+    spawn_exec(c, Some(thread_id), text).map(|_| ())
+}
+
+/// 이어서 실행 명령 — 셸을 거치지 않고 인자로 직접 넘긴다. `--` 뒤는 옵션으로 읽히지 않는다. 말은 인자가 아니라 표준입력(`-`, `spawn_exec`).
+/// 설정 덮어쓰기는 `-c` 로(`resume_overrides_for` — exec resume 에는 --sandbox 가 없다). 승인 정책은 늘 명시한다
+fn resume_command(mut c: Command, cwd: &Path, thread_id: &str, overrides: &[String], images: &[PathBuf]) -> Command {
     c.current_dir(cwd).args(["exec", "resume", "--json", "--skip-git-repo-check"]);
-    if let Some(cap) = resume_sandbox_cap(thread_sandbox(thread_id).as_deref()) {
-        // `exec resume` 에는 --sandbox 가 없다 — 설정 덮어쓰기로 준다(실측 09-28: 전권 스레드가 workspace-write 로 이어짐)
-        c.arg("-c").arg(format!("sandbox_mode=\"{cap}\""));
+    for o in overrides {
+        c.arg("-c").arg(o);
     }
-    c.args(image_args(images))
-        .arg("--")
-        .arg(thread_id)
-        .arg(text);
-    spawn_exec(c, Some(thread_id)).map(|_| ())
+    c.args(image_args(images)).arg("--").arg(thread_id).arg("-");
+    c
 }
 
 /// 사용자가 설정에서 샌드박스를 정해 두었나(맨 위든 프로필이든 — 모르면 넓히지 않는다).
@@ -537,24 +568,76 @@ fn config_sets_sandbox() -> bool {
     }
 }
 
-/// 스레드가 마지막 턴에 쓴 샌드박스(`turn_context.sandbox_policy.type`) — 기록 끝 4MB 에서 찾는다
-fn thread_sandbox(thread_id: &str) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let path = rollout_of(thread_id)?;
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    let start = len.saturating_sub(4 * 1024 * 1024);
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    text.lines().rev().filter(|l| l.contains("\"turn_context\"")).find_map(|l| {
-        let v: Value = serde_json::from_str(l).ok()?;
-        v.get("payload")?.get("sandbox_policy")?.get("type")?.as_str().map(str::to_string)
+/// 스레드가 마지막 턴에 쓴 샌드박스(`turn_context.sandbox_policy`) — 종류와 workspace-write 세부값(기록에 있는 것만)
+#[derive(Debug, Clone, PartialEq, Default)]
+struct ThreadSandbox {
+    /// `read-only` · `workspace-write` · `danger-full-access` (그 밖의 값은 [`sandbox_of`] 가 None — 모르는 것)
+    kind: String,
+    network_access: Option<bool>,
+    exclude_tmpdir_env_var: Option<bool>,
+    exclude_slash_tmp: Option<bool>,
+    /// 기록에 없으면 빈 목록이다(Codex 가 빈 목록을 적지 않는다)
+    writable_roots: Vec<String>,
+}
+
+/// `sandbox_policy` 객체 → [`ThreadSandbox`]. 종류는 `type`(지금 형식)·`mode`(옛 형식). 아는 종류가 아니거나 세부값 형식이 틀리면 None(모름)
+fn sandbox_of(policy: &Value) -> Option<ThreadSandbox> {
+    let kind = policy.get("type").or_else(|| policy.get("mode"))?.as_str()?;
+    if !matches!(kind, "read-only" | "workspace-write" | "danger-full-access") {
+        return None;
+    }
+    let flag = |k: &str| -> Result<Option<bool>, ()> {
+        match policy.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(*b)),
+            Some(_) => Err(()),
+        }
+    };
+    let roots = match policy.get("writable_roots") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()?,
+        Some(_) => return None,
+    };
+    Some(ThreadSandbox {
+        kind: kind.to_string(),
+        network_access: flag("network_access").ok()?,
+        exclude_tmpdir_env_var: flag("exclude_tmpdir_env_var").ok()?,
+        exclude_slash_tmp: flag("exclude_slash_tmp").ok()?,
+        writable_roots: roots,
     })
 }
 
-fn rollout_of(thread_id: &str) -> Option<PathBuf> {
+/// 스레드가 마지막 턴에 쓴 샌드박스 — 기록 끝 4MB 에서 찾고, 없으면 끝 32MB 까지 넓혀 본다(긴 마지막 턴)
+fn thread_sandbox_in(sessions: &Path, thread_id: &str) -> Option<ThreadSandbox> {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = rollout_in(sessions, thread_id)?;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    for window in [4u64 << 20, 32 << 20] {
+        let start = len.saturating_sub(window);
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = Vec::new();
+        f.by_ref().take(window).read_to_end(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf);
+        let found = text.lines().rev().filter(|l| l.contains("\"turn_context\"")).find_map(|l| {
+            let v: Value = serde_json::from_str(l).ok()?;
+            if v.get("type").and_then(Value::as_str) != Some("turn_context") {
+                return None;
+            }
+            v.get("payload")?.get("sandbox_policy").map(sandbox_of)
+        });
+        if let Some(ts) = found {
+            // 마지막 turn_context 의 값이 모르는 것이면 더 앞을 보지 않는다(모름 = 가장 좁게)
+            return ts;
+        }
+        if start == 0 {
+            break;
+        }
+    }
+    None
+}
+
+fn rollout_in(sessions: &Path, thread_id: &str) -> Option<PathBuf> {
     fn walk(d: &Path, suffix: &str, depth: usize) -> Option<PathBuf> {
         for e in std::fs::read_dir(d).ok()?.flatten() {
             let p = e.path();
@@ -570,36 +653,125 @@ fn rollout_of(thread_id: &str) -> Option<PathBuf> {
         }
         None
     }
-    walk(&paths::codex_sessions_dir(), &format!("{thread_id}.jsonl"), 0)
+    walk(sessions, &format!("{thread_id}.jsonl"), 0)
 }
 
-/// 이어서 실행의 샌드박스: 스레드가 쓰던 값이 read-only·workspace-write 면 그대로(옵션 없음 → 승계),
-/// 전권(danger-full-access)이거나 알 수 없으면 **workspace-write 로 낮춘다** — 폰 답 하나가 샌드박스 없는 실행이 되지 않게.
-fn resume_sandbox_cap(thread_sandbox: Option<&str>) -> Option<&'static str> {
-    match thread_sandbox {
-        Some("read-only") | Some("workspace-write") => None,
-        _ => Some("workspace-write"),
+/// 이어서 실행의 승인 정책 — 물을 사람이 없다. exec 기본값에 기대지 않고 늘 명시한다
+/// (설정의 `on-request` 등으로 권한 상승 요청이 생기면 자동 검토 같은 다른 길로 새지 않게 — 실패는 모델에게 그대로 돌아간다)
+const RESUME_APPROVAL: &str = "never";
+
+/// 이어서 실행의 샌드박스(**늘 명시**). `codex exec resume` 은 스레드에 남은 값이 아니라 **설정**(config.toml·프로젝트 설정)의 값을 쓴다
+/// — 옵션을 빼서 "스레드 값 승계"를 기대하면 설정이 더 넓을 때(예: 설정 danger-full-access) 넓어진다(보안 점검 재현).
+/// 스레드가 쓰던 값이 read-only·workspace-write 면 그 값, 전권(danger-full-access)이면 workspace-write 로 **낮추고**
+/// (폰 답 하나가 샌드박스 없는 실행이 되지 않게 — 0.10.0 부터의 규칙), 알 수 없으면(기록 없음·모르는 종류·형식 오류) **가장 좁은 read-only**.
+fn resume_sandbox(ts: Option<&ThreadSandbox>) -> &'static str {
+    match ts.map(|t| t.kind.as_str()) {
+        Some("read-only") => "read-only",
+        Some("workspace-write") | Some("danger-full-access") => "workspace-write",
+        _ => "read-only",
     }
 }
 
+/// `-c` 로 줄 설정 덮어쓰기(값은 TOML). 샌드박스·승인 정책은 늘, 스레드가 workspace-write 였으면 그 세부값(네트워크·쓰기 루트·임시 폴더 제외)도
+/// 기록대로 고정한다 — 설정이 더 넓게 바뀌었어도(쓰기 루트 추가·네트워크 켬) 스레드보다 넓어지지 않게. 전권을 낮춘 경우의 세부값은 설정을 따른다
+fn resume_overrides(ts: Option<&ThreadSandbox>) -> Vec<String> {
+    let mode = resume_sandbox(ts);
+    let mut out = vec![format!("sandbox_mode=\"{mode}\""), format!("approval_policy=\"{RESUME_APPROVAL}\"")];
+    if let Some(t) = ts.filter(|t| t.kind == "workspace-write") {
+        for (k, v) in [
+            ("network_access", t.network_access),
+            ("exclude_tmpdir_env_var", t.exclude_tmpdir_env_var),
+            ("exclude_slash_tmp", t.exclude_slash_tmp),
+        ] {
+            if let Some(b) = v {
+                out.push(format!("sandbox_workspace_write.{k}={b}"));
+            }
+        }
+        // JSON 문자열 배열은 그대로 TOML 배열이다(같은 이스케이프)
+        let roots = serde_json::to_string(&t.writable_roots).unwrap_or_else(|_| "[]".into());
+        out.push(format!("sandbox_workspace_write.writable_roots={roots}"));
+    }
+    out
+}
+
+/// 이어서 실행의 `-c` 목록 — 설정 "CLI 설정 따르기"(`cli_prefs`, 기본 켬)와 덮어쓰기를 따른다:
+/// - 샌드박스 덮어쓰기가 있으면 그 값(read-only·workspace-write 만 — 전권은 고를 수 없다)
+/// - 따르기 켬 ∧ 사용자 설정(config.toml)에 샌드박스가 있으면 **붙이지 않는다**(CLI 설정 그대로 — 설정이 전권이면 전권으로 돈다, SECURITY.md)
+/// - 그 밖(따르기 끔 · 설정에 샌드박스 없음)은 이전처럼 스레드가 쓰던 값으로 고정(`resume_overrides` — 전권은 workspace-write 로 낮춤 · 모르면 read-only).
+///   설정에 샌드박스가 없으면 CLI 가 그 스레드에 고른 값이 곧 그 스레드의 기록이다
+/// - 승인 정책은 늘 `never`(비대화형 실행이라 답할 사람이 없다) · 모델 덮어쓰기가 있으면 `model="…"`
+fn resume_overrides_for(prefs: &crate::cli_prefs::CliPrefs, ts: Option<&ThreadSandbox>, config_sandbox: bool) -> Vec<String> {
+    let mut out = if let Some(sb) = &prefs.codex_sandbox {
+        vec![format!("sandbox_mode=\"{sb}\""), format!("approval_policy=\"{RESUME_APPROVAL}\"")]
+    } else if prefs.follow && config_sandbox {
+        vec![format!("approval_policy=\"{RESUME_APPROVAL}\"")]
+    } else {
+        resume_overrides(ts)
+    };
+    out.extend(crate::cli_prefs::codex_model_override(prefs));
+    out.extend(crate::cli_prefs::codex_effort_override(prefs));
+    out
+}
+
+/// 스레드가 마지막 턴에 쓴 샌드박스 종류(세션 제어 보기 — `session_ctl::observed`). 모르면 None
+pub(crate) fn thread_sandbox_kind(thread_id: &str) -> Option<String> {
+    if !crate::channel::valid_session_id(thread_id) {
+        return None;
+    }
+    thread_sandbox_in(&paths::codex_sessions_dir(), thread_id).map(|t| t.kind)
+}
+
+/// 새 작업의 옵션(`exec` 뒤) — 샌드박스 덮어쓰기 > 설정에 샌드박스가 없으면 workspace-write(exec 기본 read-only 로는 일을 못 한다) · 모델 덮어쓰기
+fn start_flags(prefs: &crate::cli_prefs::CliPrefs, config_sandbox: bool) -> Vec<String> {
+    let mut a = Vec::new();
+    if let Some(sb) = &prefs.codex_sandbox {
+        a.extend(["--sandbox".to_string(), sb.clone()]);
+    } else if !config_sandbox {
+        a.extend(["--sandbox".to_string(), "workspace-write".to_string()]);
+    }
+    if let Some(m) = crate::cli_prefs::codex_model_override(prefs) {
+        a.extend(["-c".to_string(), m]);
+    }
+    if let Some(e) = crate::cli_prefs::codex_effort_override(prefs) {
+        a.extend(["-c".to_string(), e]);
+    }
+    a
+}
+
 /// 새 작업: 고른 폴더에서 `codex exec`. 반환: 세션(스레드) ID
+#[cfg(test)]
 pub fn start(cwd: &Path, text: &str, images: &[PathBuf]) -> Result<String, String> {
+    start_with(cwd, text, images, &crate::session_ctl::Ov::default())
+}
+
+/// 새 작업 — 화면에서 고른 샌드박스·모델·effort(`ov`, 비면 설정 그대로)를 붙인다(`exec` 는 `--sandbox` 를 받는다)
+pub fn start_with(cwd: &Path, text: &str, images: &[PathBuf], ov: &crate::session_ctl::Ov) -> Result<String, String> {
+    // 오프라인 스위치 — 새 Codex 작업(바깥 서버를 부른다)을 띄우지 않는다
+    crate::net_gate::check()?;
     safe_prompt(text)?;
     if !cwd.is_dir() {
         return Err("폴더가 없습니다".into());
     }
-    let mut c = codex_cmd()?;
+    let mut c = codex_cmd_for(true)?;
     c.current_dir(cwd).args(["exec", "--json", "--skip-git-repo-check"]);
-    if !config_sets_sandbox() {
-        c.args(["--sandbox", "workspace-write"]);
-    }
-    c.args(image_args(images)).arg("--").arg(text);
-    spawn_exec(c, None)
+    let prefs = crate::session_ctl::layered(crate::cli_prefs::load_or_inherit(), ov, crate::session_ctl::Agent::Codex);
+    c.args(start_flags(&prefs, config_sets_sandbox()));
+    // 말은 표준입력으로
+    c.args(image_args(images)).arg("--").arg("-");
+    spawn_exec(c, None, text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 오프라인 스위치가 켜져 있으면 새 Codex 작업을 띄우지 않는다 — 확인이 먼저라 폴더·CLI 를 보지도 않는다(확인을 빼면 "폴더가 없습니다")
+    #[test]
+    fn offline_switch_starts_no_codex_task() {
+        let _off = crate::net_gate::force(true);
+        let none = std::env::temp_dir().join("ai-inbox-offline-none-7a1d");
+        assert_eq!(start_with(&none, "안녕", &[], &crate::session_ctl::Ov::default()).unwrap_err(), crate::net_gate::NOTE);
+    }
 
     #[test]
     fn prompt_must_start_with_header() {
@@ -607,12 +779,188 @@ mod tests {
         assert!(safe_prompt(&crate::conoti::wrap_desk("안녕")).is_ok());
     }
 
+    /// 열린 Codex 대기열이 민감 칸이 든 답을 거절할 때도 같은 안내(답 카드에서 고쳐 다시 · 입력창으로 우회하지 않음)
+    #[test]
+    fn queue_refusal_points_back_to_the_answer_card() {
+        assert!(QUEUE_SECRET.starts_with("민감 칸이 든 답은 지금 세션 종류로는 보낼 수 없습니다 — 세션을 다시 열거나 값을 빼고 보내세요"), "{QUEUE_SECRET}");
+        assert!(!QUEUE_SECRET.contains("입력창"), "{QUEUE_SECRET}");
+    }
+
+    fn ts(kind: &str) -> ThreadSandbox {
+        ThreadSandbox { kind: kind.into(), ..Default::default() }
+    }
+
+    fn has(o: &[String], s: &str) -> bool {
+        o.iter().any(|x| x == s)
+    }
+
+    /// 보안 점검: `exec resume` 은 스레드 값이 아니라 설정 값을 쓴다 — 샌드박스·승인 정책을 **늘** 명시한다.
+    /// 쓰던 값(read-only·workspace-write)은 그대로, 전권은 workspace-write 로 낮추고, 모르면 가장 좁은 read-only
     #[test]
     fn resume_never_runs_without_a_sandbox() {
-        assert_eq!(resume_sandbox_cap(Some("danger-full-access")), Some("workspace-write"));
-        assert_eq!(resume_sandbox_cap(None), Some("workspace-write"));
-        assert_eq!(resume_sandbox_cap(Some("workspace-write")), None, "쓰던 값을 승계");
-        assert_eq!(resume_sandbox_cap(Some("read-only")), None, "좁은 값은 넓히지 않는다");
+        for (t, want) in [
+            (Some(ts("workspace-write")), "workspace-write"),
+            (Some(ts("read-only")), "read-only"),
+            (Some(ts("danger-full-access")), "workspace-write"),
+            (None, "read-only"),
+        ] {
+            let o = resume_overrides(t.as_ref());
+            assert!(has(&o, &format!("sandbox_mode=\"{want}\"")), "{t:?} → {o:?}");
+            assert!(has(&o, "approval_policy=\"never\""), "승인 정책도 늘 명시: {o:?}");
+            assert!(o.iter().all(|x| !x.contains("danger-full-access")), "{o:?}");
+        }
+        // workspace-write 스레드는 세부값도 기록대로 — 설정이 쓰기 루트·네트워크를 넓혀도 따라가지 않는다
+        let w = ThreadSandbox {
+            kind: "workspace-write".into(),
+            network_access: Some(false),
+            exclude_tmpdir_env_var: Some(true),
+            exclude_slash_tmp: None,
+            writable_roots: vec!["/w/extra \"q\"".into()],
+        };
+        let o = resume_overrides(Some(&w));
+        assert!(has(&o, "sandbox_workspace_write.network_access=false"), "{o:?}");
+        assert!(has(&o, "sandbox_workspace_write.exclude_tmpdir_env_var=true"), "{o:?}");
+        assert!(!o.iter().any(|x| x.contains("exclude_slash_tmp")), "기록에 없는 값은 건드리지 않는다");
+        assert!(has(&o, r#"sandbox_workspace_write.writable_roots=["/w/extra \"q\""]"#), "{o:?}");
+        assert!(has(&resume_overrides(Some(&ts("workspace-write"))), "sandbox_workspace_write.writable_roots=[]"), "기록에 없으면 빈 목록");
+        // 전권을 낮춘 경우의 세부값은 설정을 따른다(스레드엔 세부값이 없다)
+        assert!(!resume_overrides(Some(&ts("danger-full-access"))).iter().any(|x| x.starts_with("sandbox_workspace_write.")));
+    }
+
+    #[test]
+    fn sandbox_policy_is_read_strictly() {
+        let p = |s: &str| sandbox_of(&serde_json::from_str::<Value>(s).unwrap());
+        assert_eq!(p(r#"{"type":"read-only"}"#), Some(ts("read-only")));
+        assert_eq!(p(r#"{"mode":"workspace-write"}"#).map(|t| t.kind), Some("workspace-write".into()), "옛 형식");
+        assert_eq!(p(r#"{"type":"external-sandbox"}"#), None, "모르는 종류 = 모름");
+        assert_eq!(p(r#"{"type":"workspace-write","writable_roots":[1]}"#), None, "형식 오류 = 모름");
+        assert_eq!(p(r#"{"type":"workspace-write","network_access":"yes"}"#), None);
+        assert_eq!(p(r#"{}"#), None);
+        let w = p(r#"{"type":"workspace-write","network_access":true,"exclude_slash_tmp":false,"writable_roots":["/a"]}"#).unwrap();
+        assert_eq!((w.network_access, w.exclude_slash_tmp, w.exclude_tmpdir_env_var, w.writable_roots), (Some(true), Some(false), None, vec!["/a".to_string()]));
+    }
+
+    /// 보안 점검 재현을 인자 수준에서: 가짜 Codex 홈(설정 danger-full-access·승인 on-request, 기록의 마지막 턴 workspace-write) →
+    /// 이어서 실행 인자에 스레드 값이 명시된다. 실제 codex 대신 받은 인자를 그대로 적는 가짜 실행 파일로 확인한다(모델 호출 없음)
+    #[cfg(unix)]
+    #[test]
+    fn resume_args_pin_the_thread_sandbox_when_config_is_wider() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("aiinbox-codex-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("codex-home");
+        let day = home.join("sessions/2026/10/02");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(home.join("config.toml"), "sandbox_mode = \"danger-full-access\"\napproval_policy = \"on-request\"\n").unwrap();
+        let tid = "019a0000-0000-7000-8000-0000000000a1";
+        let tc = |policy: &str| format!(r#"{{"timestamp":"2026-10-02T00:00:00.000Z","type":"turn_context","payload":{{"cwd":"/w","sandbox_policy":{policy}}}}}"#);
+        let mut lines = vec![
+            format!(r#"{{"timestamp":"2026-10-02T00:00:00.000Z","type":"session_meta","payload":{{"id":"{tid}","cwd":"/w"}}}}"#),
+            tc(r#"{"type":"danger-full-access"}"#),
+            tc(r#"{"type":"workspace-write","network_access":false,"exclude_tmpdir_env_var":false,"exclude_slash_tmp":false}"#),
+        ];
+        // 마지막 턴이 길다(turn_context 뒤로 4MB 넘게) — 더 넓은 창에서 찾는다
+        let filler = format!(r#"{{"timestamp":"2026-10-02T00:00:01.000Z","type":"response_item","payload":{{"type":"message","text":"{}"}}}}"#, "x".repeat(64 * 1024));
+        lines.extend(std::iter::repeat_n(filler, 80));
+        std::fs::write(day.join(format!("rollout-2026-10-02T00-00-00-{tid}.jsonl")), lines.join("\n") + "\n").unwrap();
+        let found = thread_sandbox_in(&home.join("sessions"), tid).expect("마지막 턴의 샌드박스");
+        assert_eq!(found.kind, "workspace-write");
+        assert_eq!(thread_sandbox_in(&home.join("sessions"), "019a0000-0000-7000-8000-0000000000ff"), None, "기록 없음 = 모름");
+
+        let exe = root.join("fake-codex");
+        std::fs::write(&exe, "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\000' \"$a\"; done > \"$ARGS_OUT\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = root.join("argv");
+        let mut fake = Command::new(&exe);
+        fake.env("ARGS_OUT", &out).env("CODEX_HOME", &home);
+        let st = resume_command(fake, &root, tid, &resume_overrides(Some(&found)), &[]).status().unwrap();
+        assert!(st.success());
+        let raw = std::fs::read(&out).unwrap();
+        let argv: Vec<String> = raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect();
+        assert_eq!(&argv[..4], ["exec", "resume", "--json", "--skip-git-repo-check"]);
+        let overrides: Vec<String> = argv.windows(2).filter(|w| w[0] == "-c").map(|w| w[1].clone()).collect();
+        assert!(has(&overrides, "sandbox_mode=\"workspace-write\""), "{argv:?}");
+        assert!(has(&overrides, "approval_policy=\"never\""), "{argv:?}");
+        assert!(has(&overrides, "sandbox_workspace_write.network_access=false"), "{argv:?}");
+        assert!(argv.iter().all(|a| !a.contains("danger-full-access") && !a.contains("dangerously")), "{argv:?}");
+        assert_eq!(argv[argv.len() - 3..], ["--".to_string(), tid.to_string(), "-".to_string()], "말은 표준입력(-) — -- 뒤 맨 끝");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// CLI 설정 따르기(0.14.0 기본): 설정에 샌드박스가 있으면 이어 실행에 샌드박스를 붙이지 않는다(승인 정책 never 만) — 설정이 없으면
+    /// 스레드 값(이전 방식). 따르기를 끄면 늘 스레드 값. 덮어쓰기는 앞서고 전권은 고를 수 없다. 모델 덮어쓰기는 `-c model="…"`
+    #[test]
+    fn resume_overrides_follow_cli_config_and_overrides_win() {
+        use crate::cli_prefs::CliPrefs;
+        let full = ts("danger-full-access");
+        let inherit = CliPrefs::inherit();
+        assert_eq!(resume_overrides_for(&inherit, Some(&full), true), ["approval_policy=\"never\""], "설정에 샌드박스가 있으면 CLI 설정 그대로");
+        assert_eq!(resume_overrides_for(&inherit, Some(&full), false), resume_overrides(Some(&full)), "설정에 없으면 스레드 값(전권은 낮춤)");
+        assert!(has(&resume_overrides_for(&inherit, Some(&full), false), "sandbox_mode=\"workspace-write\""));
+        let pinned = CliPrefs { follow: false, ..Default::default() };
+        assert_eq!(resume_overrides_for(&pinned, None, true), resume_overrides(None), "따르기 끔: 이전 방식(모르면 read-only)");
+        let over = CliPrefs { follow: true, codex_sandbox: Some("read-only".into()), codex_model: Some("gpt-x".into()), ..Default::default() };
+        assert_eq!(
+            resume_overrides_for(&over, Some(&full), true),
+            ["sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "model=\"gpt-x\""]
+        );
+        for p in [&inherit, &pinned, &over] {
+            for cfg in [true, false] {
+                let o = resume_overrides_for(p, Some(&full), cfg);
+                assert!(has(&o, "approval_policy=\"never\""), "승인 정책은 늘: {o:?}");
+                assert!(o.iter().all(|x| !x.contains("danger-full-access")), "앱이 전권을 붙이지 않는다: {o:?}");
+            }
+        }
+        // 새 작업
+        assert_eq!(start_flags(&inherit, true), Vec::<String>::new(), "설정에 샌드박스가 있으면 붙이지 않는다");
+        assert_eq!(start_flags(&inherit, false), ["--sandbox", "workspace-write"]);
+        assert_eq!(start_flags(&over, false), ["--sandbox", "read-only", "-c", "model=\"gpt-x\""]);
+    }
+
+    /// 말 본문은 명령줄 인자(다른 사용자 프로세스의 `ps` 에 보임)가 아니라 표준입력으로 — `codex exec resume … -`·`codex exec … -`.
+    /// 받은 인자와 표준입력을 그대로 적는 가짜 실행 파일로 확인한다(모델 호출 없음). 열린 세션 대기열(`codex queue`)은 인자로만 받으므로 민감 칸이 든 답은 거절
+    #[cfg(unix)]
+    #[test]
+    fn resume_message_is_not_on_the_command_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let tid = "019a0000-0000-7000-8000-0000000000b1";
+        let text = crate::conoti::wrap_desk("질문에 답합니다.\n1. 접속 비밀번호는? [민감]\n   → abc-4800");
+        let c = resume_command(Command::new("codex"), Path::new("/"), tid, &resume_overrides(None), &[]);
+        let argv: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(argv.iter().all(|a| !a.contains("abc-4800")), "말 본문이 인자에 있다: {argv:?}");
+        // 실제로 띄워 표준입력으로 받는지(spawn_exec) — 가짜 codex 는 인자·표준입력을 적고 thread.started 를 알린다
+        let root = std::env::temp_dir().join(format!("aiinbox-codex-stdin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let exe = root.join("fake-codex");
+        std::fs::write(
+            &exe,
+            format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\000' \"$a\"; done > \"$ARGS_OUT\"\ncat > \"$STDIN_OUT\"\nprintf '%s\\n' '{{\"type\":\"thread.started\",\"thread_id\":\"{tid}\"}}'\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for resume in [true, false] {
+            let (args_out, stdin_out) = (root.join(format!("argv-{resume}")), root.join(format!("stdin-{resume}")));
+            let mut fake = Command::new(&exe);
+            fake.env("ARGS_OUT", &args_out).env("STDIN_OUT", &stdin_out);
+            let c = if resume {
+                resume_command(fake, &root, tid, &resume_overrides(None), &[])
+            } else {
+                fake.current_dir(&root).args(["exec", "--json", "--", "-"]);
+                fake
+            };
+            assert_eq!(spawn_exec(c, if resume { Some(tid) } else { None }, &text).unwrap(), tid);
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !(stdin_out.exists() && std::fs::read(&stdin_out).unwrap().len() == text.len()) && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(std::fs::read_to_string(&stdin_out).unwrap(), text, "말은 표준입력으로 그대로");
+            let raw = std::fs::read(&args_out).unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("abc-4800"), "인자에 말이 없다");
+            assert!(raw.ends_with(b"-\0"), "마지막 인자는 - (표준입력에서 읽기)");
+        }
+        assert!(queue(tid, &text, &[]).unwrap_err().contains("민감"), "열린 세션 대기열엔 넣지 않는다");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Windows npm 설치: 같은 폴더에 `codex.exe` 와 보조 실행 파일(`codex-code-mode-host.exe` 등)이 함께 있다.
@@ -690,7 +1038,7 @@ mod tests {
         use std::os::unix::io::AsRawFd;
         let dir = std::env::temp_dir().join(format!("aiinbox-codex-lock-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("01a0e539-f547-7823-8107-4786f140daa0.lock");
+        let p = dir.join("0199e000-0000-7000-8000-0000000000a1.lock");
         std::fs::write(&p, b"").unwrap();
         assert_eq!(locked(&p), Some(false));
         // 다른 프로세스가 잡은 것처럼: 자식 프로세스가 flock 을 잡고 기다린다

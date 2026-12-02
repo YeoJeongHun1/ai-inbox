@@ -1,0 +1,1188 @@
+{
+  "_about": "AI Inbox ↔ 코노티 계정 연결 기준값(v1). 형식·뜻은 docs/REMOTE.md. 모든 키·시드는 시험 전용(SHA-256(\"ai-inbox remote-vectors v1 — 시험 전용 / <이름>\")) — 실제 서버 키·계정이 아니다. 이 파일은 src-tauri/src/relay/remote_vectors.rs 가 글자 그대로 다시 만들어 대조한다.",
+  "version": 1,
+  "permit": {
+    "format": "cp1.<b64url(payload)>.<b64url(Ed25519(sk[kid], \"conoti-remote-permit/1\" || 0x00 || payload))>",
+    "sign_context": "conoti-remote-permit/1",
+    "limits": {
+      "payload_bytes": 768,
+      "permit_chars": 1115,
+      "permit_chars_is": "3(cp1) + 1 + b64url(payload_bytes) + 1 + b64url(64) — payload_bytes 에서 도출(따로 정하지 않는다)",
+      "payload_serialization": "UTF-8 원문 · 공백 없음 · \\u 이스케이프 금지",
+      "lifetime_s": 60,
+      "skew_with_offset_s": 30,
+      "skew_without_offset_s": 120,
+      "jti_memory": 4096
+    },
+    "keys": {
+      "test_1": {
+        "kid": "test-1",
+        "role": "현재 키 자리에 고정(시험)",
+        "seed_hex": "059ad1522b5aca3b11b92dff1ebcf1a63c5008cf4020167b54d0c30d1dd1ac06",
+        "public_b64url": "TvfYhJWxXzIvmIBvhbPFo414QPSTq_7FbBScUzSoG_U"
+      },
+      "test_2": {
+        "kid": "test-2",
+        "role": "다음(회전용) 키 자리에 고정(시험)",
+        "seed_hex": "25e8eaa73be179afd724710c1faeefe4209a12d6531a99fefc68b270d29e25da",
+        "public_b64url": "5qaJHlgCS3v_1_zotwQ29obKgg0h8xWTajT6DdEUjMw"
+      },
+      "test_attacker": {
+        "kid": "test-1",
+        "role": "같은 kid 를 단 다른 키 — 고정하지 않는다",
+        "seed_hex": "258b6c95e9443ea68be9c9c135a34793efc8424a005a8ce23ba248af35c0c325",
+        "public_b64url": "2Ir2PGNAM4agmyUnJdKJb9c6ExTvn1sUXfm96FzYOuE",
+        "pinned": false
+      }
+    },
+    "pc": {
+      "env_id": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4D",
+      "env_pub_b64url": "qyZ15W8Vmex1UHXJtUKf8K5IfOecnRGB9gjMSnoeuW4",
+      "epk_b64url": "Bf53KgLtUplkZLRYxDIZ6Q",
+      "acct": "0a1b2c3d4e5f6a7b"
+    },
+    "client": {
+      "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+      "cpk_b64url": "JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI"
+    },
+    "check_defaults": {
+      "pinned": [
+        "test_1",
+        "test_2"
+      ],
+      "remote_static": "client.cpk_b64url",
+      "device_cid": "connect 일 때 client.cid, 그 밖에는 null",
+      "device_permit_acct": null
+    },
+    "cases": [
+      {
+        "name": "connect_ok",
+        "note": "접속 허가증(connect) — 기기 cid 와 같다",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"vsHfS2eZnGRUlwmXALQViw\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22767348665332655a6e4752556c776d58414c51566977222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "link_ok_with_hints",
+        "note": "새 기기(link) — ck·cc·nm 은 표시 힌트로만",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"cnWQEGhwXbhVVgehcQI-AQ\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"link\",\"cap\":\"manage\",\"p2p\":0,\"ck\":\"phone\",\"cc\":\"KR\",\"nm\":\"민지의 iPhone\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22636e57514547687758626856566765686351492d4151222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a226c696e6b222c22636170223a226d616e616765222c22703270223a302c22636b223a2270686f6e65222c226363223a224b52222c226e6d223a22ebafbceca780ec9d98206950686f6e65227d",
+        "sig_b64url": "RapaupJGQ7wBoclpu5R_tGq3cigc2ESs3-SuNkR-9eqrY3j_uCSxg0Rhv8iW6YYiAe8OkEbzans25xZOeZYkBg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJjbldRRUdod1hiaFZWZ2VoY1FJLUFRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoibGluayIsImNhcCI6Im1hbmFnZSIsInAycCI6MCwiY2siOiJwaG9uZSIsImNjIjoiS1IiLCJubSI6IuuvvOyngOydmCBpUGhvbmUifQ.RapaupJGQ7wBoclpu5R_tGq3cigc2ESs3-SuNkR-9eqrY3j_uCSxg0Rhv8iW6YYiAe8OkEbzans25xZOeZYkBg",
+        "check": {
+          "purpose": "link",
+          "now": 1800000010,
+          "offset": 0
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "manage",
+          "p2p": false,
+          "ck": "phone",
+          "cc": "KR",
+          "nm": "민지의 iPhone"
+        }
+      },
+      {
+        "name": "claim_ok",
+        "note": "QR 기기 → 계정 기기(claim) — 기기 cid 가 없어야",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"WxBbTvTlkULA9-SPU6uXmQ\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"claim\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22577842625476546c6b554c41392d5350553675586d51222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636c61696d222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "Jip2U-oOq_W_OW2fCfGl8gvc_aHLXkRyps_tnrplL7irJZjEO017dfe5bBFq1apLIXlgOS57q6kbnJXsYLisCQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJXeEJiVHZUbGtVTEE5LVNQVTZ1WG1RIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY2xhaW0iLCJjYXAiOiJyZXBseSIsInAycCI6MX0.Jip2U-oOq_W_OW2fCfGl8gvc_aHLXkRyps_tnrplL7irJZjEO017dfe5bBFq1apLIXlgOS57q6kbnJXsYLisCQ",
+        "check": {
+          "purpose": "claim",
+          "now": 1800000010,
+          "offset": 0
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "unknown_fields_ignored",
+        "note": "모르는 필드는 무시(값이 객체·null 이어도)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"J0BFt_pFAiRwB6CATd6RqQ\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1,\"zz\":null,\"x_future\":{\"a\":[1,2]}}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a224a304246745f70464169527742364341546436527151222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c227a7a223a6e756c6c2c22785f667574757265223a7b2261223a5b312c325d7d7d",
+        "sig_b64url": "lPsxU2zZ9Zp0Jwceby1lIbR7mJWfq4TzkpJN74xIsaGvBDaAlL9nUsaohsJYJEsfBX59anwW35e1kkj6wNVeAQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJKMEJGdF9wRkFpUndCNkNBVGQ2UnFRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxLCJ6eiI6bnVsbCwieF9mdXR1cmUiOnsiYSI6WzEsMl19fQ.lPsxU2zZ9Zp0Jwceby1lIbR7mJWfq4TzkpJN74xIsaGvBDaAlL9nUsaohsJYJEsfBX59anwW35e1kkj6wNVeAQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "next_key_ok",
+        "note": "회전용 다음 키 자리(kid test-2)도 받는다",
+        "payload": "{\"v\":1,\"kid\":\"test-2\",\"jti\":\"NKZNUwZ225rG3bxy0W7hwQ\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d32222c226a7469223a224e4b5a4e55775a323235724733627879305737687751222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "ZzFlER5qCUz1JRwG-9Gqwy6kIJtzaIMUvkXsvPxRLECnb4q6KP3mSk3PVjcprLpbr2yy4UcUCTNzhUFSZ3wwDg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTIiLCJqdGkiOiJOS1pOVXdaMjI1ckczYnh5MFc3aHdRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.ZzFlER5qCUz1JRwG-9Gqwy6kIJtzaIMUvkXsvPxRLECnb4q6KP3mSk3PVjcprLpbr2yy4UcUCTNzhUFSZ3wwDg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "clock_late_edge_ok",
+        "note": "오프셋을 알면 여유 30초 — now = exp + 30",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"0Cw8wDmgur45EypJmpiXnA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a223043773877446d67757234354579704a6d7069586e41222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "1fqQCfbQhQZEOnzWEandJoPs4aRutot_MPwnBVCHVNlH6P5iXFXeIrwtL9n6GorDHO_IZwlBBUuSbLwENoo4CA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiIwQ3c4d0RtZ3VyNDVFeXBKbXBpWG5BIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.1fqQCfbQhQZEOnzWEandJoPs4aRutot_MPwnBVCHVNlH6P5iXFXeIrwtL9n6GorDHO_IZwlBBUuSbLwENoo4CA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000090,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "clock_early_edge_ok",
+        "note": "now = iat − 30",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"N3XT4Fpya6L6eiAy3A9FMw\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a224e3358543446707961364c3665694179334139464d77222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "08D-1S-dIbBefnVrzmQoDKHlpCj1N-Flo-g4foYugGVUu0FjEWAbjrnShhbI5XkKU58WY9kQ0_mFZT-HtW6_CQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJOM1hUNEZweWE2TDZlaUF5M0E5Rk13IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.08D-1S-dIbBefnVrzmQoDKHlpCj1N-Flo-g4foYugGVUu0FjEWAbjrnShhbI5XkKU58WY9kQ0_mFZT-HtW6_CQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1799999970,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "no_offset_late_edge_ok",
+        "note": "오프셋을 모르면 여유 120초 — now = exp + 120",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"oR4QR0cACGbGt6lSGNWm1A\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a226f523451523063414347624774366c53474e576d3141222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "UnHtQriJQSEeryAzv8kQymNfByNR9kKysLz7DrYQsIWpYBTCVxNdqGUnMr1lFBMUkjZ70tXKIYiHfcnQB6bDDA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJvUjRRUjBjQUNHYkd0NmxTR05XbTFBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.UnHtQriJQSEeryAzv8kQymNfByNR9kKysLz7DrYQsIWpYBTCVxNdqGUnMr1lFBMUkjZ70tXKIYiHfcnQB6bDDA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000180,
+          "offset": null,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "offset_corrects_pc_clock",
+        "note": "PC 시계가 한 시간 늦어도 ready.now 오프셋(+3600)으로 맞춘다",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"QIAYpGiZQC3z7bhHa9AbfA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22514941597047695a5143337a37626848613941626641222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "4rzEk5ixX0ut6168dbWfoLcJCymKsbRQ0HXKNirLVzQrSYyY02-NfxddG77tjEH7UeH_ZJaEo5EPmTsJqlQVBA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJRSUFZcEdpWlFDM3o3YmhIYTlBYmZBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.4rzEk5ixX0ut6168dbWfoLcJCymKsbRQ0HXKNirLVzQrSYyY02-NfxddG77tjEH7UeH_ZJaEo5EPmTsJqlQVBA",
+        "check": {
+          "purpose": "connect",
+          "now": 1799996410,
+          "offset": 3600,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "replay",
+        "note": "같은 허가증을 두 번 — 두 번째는 jti 재사용",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"18hkZx_wrsN5AHh4_2Gebg\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a223138686b5a785f7772734e35414868345f3247656267222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "H_c9yT8mc1zIO4dd_I-p2gCQA5VNg7aQ4zVg8ZsAXVSSiQ6o8xMhB3Ri_hGtpRuCjPE-AssvcFFgDfjpL0_iAg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiIxOGhrWnhfd3JzTjVBSGg0XzJHZWJnIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.H_c9yT8mc1zIO4dd_I-p2gCQA5VNg7aQ4zVg8ZsAXVSSiQ6o8xMhB3Ri_hGtpRuCjPE-AssvcFFgDfjpL0_iAg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        },
+        "then": {
+          "expect": {
+            "ok": false,
+            "reject": "replay"
+          }
+        }
+      },
+      {
+        "name": "padded_payload",
+        "note": "b64url 패딩 `=` 거절",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ=.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "padded_sig",
+        "note": "서명 패딩 `==` 거절",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw==",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "standard_b64_alphabet",
+        "note": "표준 b64 문자(+ /) 거절",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwO2sgAFVZDS+8NTdIj0B7LwIlTJXz99H1Y8QU/xmmuX+RKoRKHPVWymJxXdnpHTD+IzAOCVDw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "noncanonical_trailing_bits",
+        "note": "남는 비트가 0 이 아닌 비정규 인코딩 거절",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDx",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "wrong_tag",
+        "note": "앞머리 cp1 아님",
+        "permit": "cp2.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "extra_part",
+        "note": "점으로 나뉜 조각이 셋이 아님",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw.AA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "too_long",
+        "note": "전체 1,116자 = 상한(1,115 = 3+1+b64url(768B) 1,024+1+b64url(64B) 86) + 1 — 풀기 전에 거절",
+        "permit": "cp1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "payload_768_ok",
+        "note": "payload 정확히 768바이트(상한) — 통과. 허가증 전체는 1,115자",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"AKek0reBBrucg3iKOtwzAw\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22414b656b30726542427275636733694b4f74777a4177222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c22706164223a227878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878227d",
+        "sig_b64url": "GNkc3MtKIR425q5SuD618qEfckikqHJ8l9XoD0aobP8Hs3m2B4tVHDv-EQvc6BzhatxZZhvzDuJJgWHJvM_lCA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJBS2VrMHJlQkJydWNnM2lLT3R3ekF3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxLCJwYWQiOiJ4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eCJ9.GNkc3MtKIR425q5SuD618qEfckikqHJ8l9XoD0aobP8Hs3m2B4tVHDv-EQvc6BzhatxZZhvzDuJJgWHJvM_lCA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "reply",
+          "p2p": true
+        }
+      },
+      {
+        "name": "payload_769",
+        "note": "payload 769바이트 — 상한 + 1 바이트",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"w1ApfXsSg9fjrvVo73jG7Q\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1,\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a2277314170665873536739666a7276566f37336a473751222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c22706164223a22787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878227d",
+        "sig_b64url": "xGdBgtk32PU2AHh9WJcdA5OIh20xdYwKiyfrpsXxwEV4HeXOH_WI06IkC8T0oEAWf04UH1S7Q2CNcPcJF725Dg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ3MUFwZlhzU2c5ZmpydlZvNzNqRzdRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxLCJwYWQiOiJ4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHgifQ.xGdBgtk32PU2AHh9WJcdA5OIh20xdYwKiyfrpsXxwEV4HeXOH_WI06IkC8T0oEAWf04UH1S7Q2CNcPcJF725Dg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "link_emoji_nm_utf8_ok",
+        "note": "이모지 40자 이름(코드포인트 40개 — 상한) · 모든 선택 필드 — UTF-8 원문 직렬화면 495바이트로 통과",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"fQ3y79tP_4i1KJ_Sk1okug\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"link\",\"cap\":\"manage\",\"p2p\":0,\"ck\":\"desktop\",\"cc\":\"KR\",\"nm\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a2266513379373974505f3469314b4a5f536b316f6b7567222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a226c696e6b222c22636170223a226d616e616765222c22703270223a302c22636b223a226465736b746f70222c226363223a224b52222c226e6d223a22f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880f09f9880227d",
+        "sig_b64url": "EVWApRXjLcTezUDSK7YBi6i8Zys7LLyDlYjKXdXJmw1vmxqsEBKuSNYPhiBXU1Lpsrr_AZSpk3LR3McooFV0BQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJmUTN5Nzl0UF80aTFLSl9TazFva3VnIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoibGluayIsImNhcCI6Im1hbmFnZSIsInAycCI6MCwiY2siOiJkZXNrdG9wIiwiY2MiOiJLUiIsIm5tIjoi8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgPCfmIDwn5iA8J-YgCJ9.EVWApRXjLcTezUDSK7YBi6i8Zys7LLyDlYjKXdXJmw1vmxqsEBKuSNYPhiBXU1Lpsrr_AZSpk3LR3McooFV0BQ",
+        "check": {
+          "purpose": "link",
+          "now": 1800000010,
+          "offset": 0
+        },
+        "expect": {
+          "ok": true,
+          "cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "acct": "0a1b2c3d4e5f6a7b",
+          "cap": "manage",
+          "p2p": false,
+          "ck": "desktop",
+          "cc": "KR",
+          "nm": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        }
+      },
+      {
+        "name": "link_emoji_nm_escaped_over_768",
+        "note": "같은 내용(jti 만 다름)을 \\u 이스케이프(파이썬 json.dumps 기본값 ensure_ascii)로 직렬화하면 815바이트 — 상한 초과로 거절. 서버는 UTF-8 원문으로 직렬화한다",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"BjqP-cobkqMnUldzGvNM2Q\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"link\",\"cap\":\"manage\",\"p2p\":0,\"ck\":\"desktop\",\"cc\":\"KR\",\"nm\":\"\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22426a71502d636f626b714d6e556c647a47764e4d3251222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a226c696e6b222c22636170223a226d616e616765222c22703270223a302c22636b223a226465736b746f70222c226363223a224b52222c226e6d223a225c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c75646530305c75643833645c7564653030227d",
+        "sig_b64url": "jgMnsaRJBx75QRKC3H_UnsPDSHC0p9DYXBH6tdE-C_uNeswKVL9iH3pUjGajzoPNfqbDSkWkF4wEzuJf28K7CA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJCanFQLWNvYmtxTW5VbGR6R3ZOTTJRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoibGluayIsImNhcCI6Im1hbmFnZSIsInAycCI6MCwiY2siOiJkZXNrdG9wIiwiY2MiOiJLUiIsIm5tIjoiXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwXHVkODNkXHVkZTAwIn0.jgMnsaRJBx75QRKC3H_UnsPDSHC0p9DYXBH6tdE-C_uNeswKVL9iH3pUjGajzoPNfqbDSkWkF4wEzuJf28K7CA",
+        "check": {
+          "purpose": "link",
+          "now": 1800000010,
+          "offset": 0
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "sig_63_bytes",
+        "note": "서명 길이 64바이트 아님",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCV",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "duplicate_key",
+        "note": "중복 키(cap 두 번) 거절",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"Nq2xcQwC8tgsT9X4zSc2CA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"cap\":\"manage\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a224e7132786351774338746773543958347a5363324341222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22636170223a226d616e616765222c22703270223a317d",
+        "sig_b64url": "SAVVj2vzWiDyuHkLJyfvyxzFtzM0T3ctNluzM4XQmtYxWDCNiq6LSsE3fsifkd6yBZJ5XXdmHAtgbiMKUwDtDQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJOcTJ4Y1F3Qzh0Z3NUOVg0elNjMkNBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwiY2FwIjoibWFuYWdlIiwicDJwIjoxfQ.SAVVj2vzWiDyuHkLJyfvyxzFtzM0T3ctNluzM4XQmtYxWDCNiq6LSsE3fsifkd6yBZJ5XXdmHAtgbiMKUwDtDQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "duplicate_key_nested",
+        "note": "모르는 필드 안의 중복 키도 거절",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"5oH7An-ffpiaMPX7GYJTFQ\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1,\"x_ext\":{\"a\":1,\"a\":2}}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22356f4837416e2d66667069614d50583747594a544651222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c22785f657874223a7b2261223a312c2261223a327d7d",
+        "sig_b64url": "tR7mz1F1vFqHtqWc7YXKWHJUiXOlEh_QpF472P_-wmpW-UXoSHr6msw2Sp7HvtRoUVS8sCE3phexGhnVZrw-Aw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiI1b0g3QW4tZmZwaWFNUFg3R1lKVEZRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxLCJ4X2V4dCI6eyJhIjoxLCJhIjoyfX0.tR7mz1F1vFqHtqWc7YXKWHJUiXOlEh_QpF472P_-wmpW-UXoSHr6msw2Sp7HvtRoUVS8sCE3phexGhnVZrw-Aw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "type_iat_string",
+        "note": "타입 틀림(iat 문자열)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"qKlL_deYT5e0wBZmX_GY-A\",\"iat\":\"1800000000\",\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22714b6c4c5f6465595435653077425a6d585f47592d41222c22696174223a2231383030303030303030222c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "amEqK9Jp-EtZ1ymdyRU7d_vWBZXd7RRyyeV7YkrOGx3t0YMiggIUXlj7f_GcsbOTJ7Ep1FHuUQSEFBTIEjr5Bw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJxS2xMX2RlWVQ1ZTB3QlptWF9HWS1BIiwiaWF0IjoiMTgwMDAwMDAwMCIsImV4cCI6MTgwMDAwMDA2MCwiYWNjdCI6IjBhMWIyYzNkNGU1ZjZhN2IiLCJlbnYiOiIwMUo5WkszVjVROFcyWDRZNlo4QTBCMkM0RCIsImVwayI6IkJmNTNLZ0x0VXBsa1pMUll4RElaNlEiLCJjaWQiOiIwMUo5WkszVjVROFcyWDRZNlo4QTBCMkM0RSIsImNwayI6IkpvTndFU0JmeXZ1VGhHeG9HRmozemFXX0FKcy15ZnBVaENxNm5vTU1DRkkiLCJwdXIiOiJjb25uZWN0IiwiY2FwIjoicmVwbHkiLCJwMnAiOjF9.amEqK9Jp-EtZ1ymdyRU7d_vWBZXd7RRyyeV7YkrOGx3t0YMiggIUXlj7f_GcsbOTJ7Ep1FHuUQSEFBTIEjr5Bw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "float_iat",
+        "note": "정수 자리에 실수(1800000000.0)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"z9nn4Aj2wlsTJSjRtVUqlQ\",\"iat\":1800000000.0,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a227a396e6e34416a32776c73544a536a52745655716c51222c22696174223a313830303030303030302e302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "c6LxrdDYXNWsKQjMbE8y0E-mjgwlXGLU6AxNJTMVbjb5lx-9x5dmdMozWDwKklSa8SG5hYhMR8ieh2H7wATGAA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ6OW5uNEFqMndsc1RKU2pSdFZVcWxRIiwiaWF0IjoxODAwMDAwMDAwLjAsImV4cCI6MTgwMDAwMDA2MCwiYWNjdCI6IjBhMWIyYzNkNGU1ZjZhN2IiLCJlbnYiOiIwMUo5WkszVjVROFcyWDRZNlo4QTBCMkM0RCIsImVwayI6IkJmNTNLZ0x0VXBsa1pMUll4RElaNlEiLCJjaWQiOiIwMUo5WkszVjVROFcyWDRZNlo4QTBCMkM0RSIsImNwayI6IkpvTndFU0JmeXZ1VGhHeG9HRmozemFXX0FKcy15ZnBVaENxNm5vTU1DRkkiLCJwdXIiOiJjb25uZWN0IiwiY2FwIjoicmVwbHkiLCJwMnAiOjF9.c6LxrdDYXNWsKQjMbE8y0E-mjgwlXGLU6AxNJTMVbjb5lx-9x5dmdMozWDwKklSa8SG5hYhMR8ieh2H7wATGAA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "missing_cpk",
+        "note": "필수 필드 누락",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"iv8HxyHgSmsjepELSR3mjw\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"p2p\":1,\"pur\":\"connect\",\"cap\":\"reply\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a226976384878794867536d736a6570454c5352336d6a77222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c22703270223a312c22707572223a22636f6e6e656374222c22636170223a227265706c79227d",
+        "sig_b64url": "qzQm-EgPkQREC5yGZYauK8uCwrIgk9RhvmHDpZuwNICfDZ7iZmlQRN0tM9FOCHFowgDxSsONtxNLPip3NyujBQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJpdjhIeHlIZ1Ntc2plcEVMU1IzbWp3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJwMnAiOjEsInB1ciI6ImNvbm5lY3QiLCJjYXAiOiJyZXBseSJ9.qzQm-EgPkQREC5yGZYauK8uCwrIgk9RhvmHDpZuwNICfDZ7iZmlQRN0tM9FOCHFowgDxSsONtxNLPip3NyujBQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "not_object",
+        "note": "payload 가 JSON 객체 아님",
+        "payload": "[1]",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31005b315d",
+        "sig_b64url": "oDmD1zKkLknfwugNgv0QbA5mRcPqVSXzbbvNtHlAxt0Ke07RAoV2ytJsBT1wYtnYz4ioY5vJh0AIxvZ_8M3LDQ",
+        "permit": "cp1.WzFd.oDmD1zKkLknfwugNgv0QbA5mRcPqVSXzbbvNtHlAxt0Ke07RAoV2ytJsBT1wYtnYz4ioY5vJh0AIxvZ_8M3LDQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "trailing_garbage",
+        "note": "JSON 뒤에 남는 글자",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"npj3tIdoxnsslWNzKWR9Jg\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1} x",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a226e706a337449646f786e73736c574e7a4b5752394a67222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d2078",
+        "sig_b64url": "2AFTUojm8sr7QFSFJDmdeu3K2W8rMDY0CynM3u85ItrvoevUN7TToWLMRDSQm9JSovTOdvRE0sEGxIbaB-BdAg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJucGozdElkb3huc3NsV056S1dSOUpnIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfSB4.2AFTUojm8sr7QFSFJDmdeu3K2W8rMDY0CynM3u85ItrvoevUN7TToWLMRDSQm9JSovTOdvRE0sEGxIbaB-BdAg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "invalid_utf8",
+        "note": "UTF-8 이 아닌 바이트",
+        "payload_hex": "7b2276223a312c226b6964223a22746573742d31222c226a7469223a225f5f5265636a516b3963484f48724a745f4945373251222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c226e6d223a22ff42227d",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a225f5f5265636a516b3963484f48724a745f4945373251222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c226e6d223a22ff42227d",
+        "sig_b64url": "cbpzcbX477MUYOUE299o4y-t4GUareXRne4fHouaVwpwVpnjGrrDZrRJIngWk4bznqGcpppfDiTQ9aiPCYjyAA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJfX1JlY2pRazljSE9Ickp0X0lFNzJRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxLCJubSI6Iv9CIn0.cbpzcbX477MUYOUE299o4y-t4GUareXRne4fHouaVwpwVpnjGrrDZrRJIngWk4bznqGcpppfDiTQ9aiPCYjyAA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "bad_cap",
+        "note": "cap 값 범위 밖",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"KID8S2AG8Ky63orZaLmExg\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"admin\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a224b49443853324147384b7936336f725a614c6d457867222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a2261646d696e222c22703270223a317d",
+        "sig_b64url": "sK7dGespld73ox89qKAoBiPwLtJQ90Z6MY8Nzs72C7HlKUan-3G6j1d8SOmB7DPQ8D3gYWLHbd6wxZqiYQ-yBg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJLSUQ4UzJBRzhLeTYzb3JaYUxtRXhnIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6ImFkbWluIiwicDJwIjoxfQ.sK7dGespld73ox89qKAoBiPwLtJQ90Z6MY8Nzs72C7HlKUan-3G6j1d8SOmB7DPQ8D3gYWLHbd6wxZqiYQ-yBg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "bad_p2p",
+        "note": "p2p 는 0·1 만",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"IW5rQwLxwJVVk7Twp4TfiA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":2}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a224957357251774c78774a56566b375477703454666941222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a327d",
+        "sig_b64url": "nShxKPovoSnkxVVI1ytxd_qWltxWLWCdbkE1YRNy01VyG3a1Em9O5e4cw2qF35t5AbYDyaxB5tp8R_DefLPfDQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJJVzVyUXdMeHdKVlZrN1R3cDRUZmlBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoyfQ.nShxKPovoSnkxVVI1ytxd_qWltxWLWCdbkE1YRNy01VyG3a1Em9O5e4cw2qF35t5AbYDyaxB5tp8R_DefLPfDQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "bad_cc",
+        "note": "cc 는 대문자 2자",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"z1-0CWkmIfeTqxq2s74z7g\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1,\"cc\":\"kr\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a227a312d3043576b6d49666554717871327337347a3767222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c226363223a226b72227d",
+        "sig_b64url": "zwY6TmkxK0sMolwdIx4jKpfkiL5fPJNe5-A5TY1TMsCsKJXiBLcTF1QhK3ad5Q6RWPaURvtlzlNcDk5iOLHvCw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ6MS0wQ1drbUlmZVRxeHEyczc0ejdnIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxLCJjYyI6ImtyIn0.zwY6TmkxK0sMolwdIx4jKpfkiL5fPJNe5-A5TY1TMsCsKJXiBLcTF1QhK3ad5Q6RWPaURvtlzlNcDk5iOLHvCw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "long_nm",
+        "note": "nm 은 코드포인트 40개까지",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"CgjC-jzPmTWgGdeLrtQFCg\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1,\"nm\":\"가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가\"}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a2243676a432d6a7a506d5457674764654c727451464367222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a312c226e6d223a22eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080eab080227d",
+        "sig_b64url": "qc5SfMgmLfJ1oILy7Mwu2p736SpVTqiMMQpI-naB1oPZV8Ob-ssrzsNWyJ2HGXCQSpBpFSCeifb-C9wk0pxVCQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJDZ2pDLWp6UG1UV2dHZGVMcnRRRkNnIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxLCJubSI6IuqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgOqwgCJ9.qc5SfMgmLfJ1oILy7Mwu2p736SpVTqiMMQpI-naB1oPZV8Ob-ssrzsNWyJ2HGXCQSpBpFSCeifb-C9wk0pxVCQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "short_jti",
+        "note": "jti 는 16바이트",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"AQEBAQEBAQEBAQEBAQEB\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a224151454241514542415145424151454241514542222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "Dxdb-I0GCAyepvchPnNyH6iRYXsqVvxIok5vPC52ZNV45VVLFj46uj7NRcF40oiTFZmKDlOTFqjayoIP7GzCBA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJBUUVCQVFFQkFRRUJBUUVCQVFFQiIsImlhdCI6MTgwMDAwMDAwMCwiZXhwIjoxODAwMDAwMDYwLCJhY2N0IjoiMGExYjJjM2Q0ZTVmNmE3YiIsImVudiI6IjAxSjlaSzNWNVE4VzJYNFk2WjhBMEIyQzREIiwiZXBrIjoiQmY1M0tnTHRVcGxrWkxSWXhESVo2USIsImNpZCI6IjAxSjlaSzNWNVE4VzJYNFk2WjhBMEIyQzRFIiwiY3BrIjoiSm9Od0VTQmZ5dnVUaEd4b0dGajN6YVdfQUpzLXlmcFVoQ3E2bm9NTUNGSSIsInB1ciI6ImNvbm5lY3QiLCJjYXAiOiJyZXBseSIsInAycCI6MX0.Dxdb-I0GCAyepvchPnNyH6iRYXsqVvxIok5vPC52ZNV45VVLFj46uj7NRcF40oiTFZmKDlOTFqjayoIP7GzCBA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "bad_env_ulid",
+        "note": "env 는 ULID(대문자 Crockford 26자)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"zUwdft5i5etw8LCB1xJkSw\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01j9zk3v5q8w2x4y6z8a0b2c4d\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a227a5577646674356935657477384c434231784a6b5377222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230316a397a6b33763571387732783479367a3861306232633464222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "abrFk9gwbZ_0YzW0JYJBVMMePJPIVKZeQjV6MmfZyMlYdLnm9UQ2dOJTm8Ic3YJndqV2eXJPgOUWAFLFK7OEAw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ6VXdkZnQ1aTVldHc4TENCMXhKa1N3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFqOXprM3Y1cTh3Mng0eTZ6OGEwYjJjNGQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.abrFk9gwbZ_0YzW0JYJBVMMePJPIVKZeQjV6MmfZyMlYdLnm9UQ2dOJTm8Ic3YJndqV2eXJPgOUWAFLFK7OEAw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "format"
+        }
+      },
+      {
+        "name": "version_2",
+        "note": "v != 1",
+        "payload": "{\"v\":2,\"kid\":\"test-1\",\"jti\":\"kU89IIoBJDYXcF7Xf65gHw\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a322c226b6964223a22746573742d31222c226a7469223a226b55383949496f424a44595863463758663635674877222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "lrNRz_-vN74fc_NwXcjrDBw1lVc3DoTSfFl58yyxj1mdGjAgxt3SWAoOCOLJOWB4wQuCLaIeb1I5agbwbkQAAg",
+        "permit": "cp1.eyJ2IjoyLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJrVTg5SUlvQkpEWVhjRjdYZjY1Z0h3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.lrNRz_-vN74fc_NwXcjrDBw1lVc3DoTSfFl58yyxj1mdGjAgxt3SWAoOCOLJOWB4wQuCLaIeb1I5agbwbkQAAg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "version"
+        }
+      },
+      {
+        "name": "unknown_kid",
+        "note": "고정 키에 없는 kid",
+        "payload": "{\"v\":1,\"kid\":\"test-9\",\"jti\":\"6KbLty2OcOoVhCvPoe563w\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d39222c226a7469223a22364b624c7479324f634f6f56684376506f6535363377222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "VECsfq4cbfCm8mE2-vSzJUfj8H38vCKoD6FdKpK5Jh7RaRLoQAYd56cRVjn4X95CxT3wcRo7M9f6Vf4uzbkWCw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTkiLCJqdGkiOiI2S2JMdHkyT2NPb1ZoQ3ZQb2U1NjN3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.VECsfq4cbfCm8mE2-vSzJUfj8H38vCKoD6FdKpK5Jh7RaRLoQAYd56cRVjn4X95CxT3wcRo7M9f6Vf4uzbkWCw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "kid"
+        }
+      },
+      {
+        "name": "bad_sig_bitflip",
+        "note": "서명 한 비트 바꿈",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.wAxfsiZpZvVmSwK2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "sig"
+        }
+      },
+      {
+        "name": "key_swap",
+        "note": "같은 kid 를 단 다른 키의 서명(서명 키 바꿔치기)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"XT5KPdg7s7sC-eYwMRCG7Q\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a225854354b50646737733773432d6559774d5243473751222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "GGKpit2mG8ZwyTzUiPI4U_5nO6E6pdA85uIEfMWnMIwrT-z24lwlY0_CilfJMvJpH0zGBF2KdBNhyjXw0rZeAA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJYVDVLUGRnN3M3c0MtZVl3TVJDRzdRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.GGKpit2mG8ZwyTzUiPI4U_5nO6E6pdA85uIEfMWnMIwrT-z24lwlY0_CilfJMvJpH0zGBF2KdBNhyjXw0rZeAA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "sig"
+        }
+      },
+      {
+        "name": "tampered_payload",
+        "note": "서명 뒤 payload 의 cap 을 올림(reply → manage)",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ2c0hmUzJlWm5HUlVsd21YQUxRVml3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6Im1hbmFnZSIsInAycCI6MX0.wAxfsiZpZvVmSwO2sgAFVZDS-8NTdIj0B7LwIlTJXz99H1Y8QU_xmmuX-RKoRKHPVWymJxXdnpHTD-IzAOCVDw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "sig"
+        }
+      },
+      {
+        "name": "lifetime_61",
+        "note": "exp − iat = 61",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"J9Pp9zy94X8NzgitS-2yvQ\",\"iat\":1800000000,\"exp\":1800000061,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a224a395070397a79393458384e7a676974532d32797651222c22696174223a313830303030303030302c22657870223a313830303030303036312c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "UJj9qeMVUqbvwr8UP7fJPdvh5u9h793Cti2hbCvNnLwGZK_rRPfc0Mhwrhgzzo7UkSxO33MEWASZLrYOxAbXBw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJKOVBwOXp5OTRYOE56Z2l0Uy0yeXZRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjEsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.UJj9qeMVUqbvwr8UP7fJPdvh5u9h793Cti2hbCvNnLwGZK_rRPfc0Mhwrhgzzo7UkSxO33MEWASZLrYOxAbXBw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "lifetime"
+        }
+      },
+      {
+        "name": "lifetime_0",
+        "note": "exp − iat = 0",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"6Y6mixO5G-PcdbP0JKFyYA\",\"iat\":1800000000,\"exp\":1800000000,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a223659366d69784f35472d5063646250304a4b46795941222c22696174223a313830303030303030302c22657870223a313830303030303030302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "J2cNrfaJnmVg-HEPbEU1VOuddIBD0YfFyjeqYcbhB9Ns_rZtZ1x4ZjEpN-c-co1E4Z8ty8dO6NUg5ELi_k9tAQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiI2WTZtaXhPNUctUGNkYlAwSktGeVlBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwMDAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.J2cNrfaJnmVg-HEPbEU1VOuddIBD0YfFyjeqYcbhB9Ns_rZtZ1x4ZjEpN-c-co1E4Z8ty8dO6NUg5ELi_k9tAQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "lifetime"
+        }
+      },
+      {
+        "name": "lifetime_negative",
+        "note": "exp < iat",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"iDe2rxXeySMAErNHsagpog\",\"iat\":1800000000,\"exp\":1799999999,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22694465327278586579534d4145724e48736167706f67222c22696174223a313830303030303030302c22657870223a313739393939393939392c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "WuUdmb1xbtUzZS2jWZFeKH37azyw2i9ZUUJEPuPAlzV-uFhDfwTCH_hVvB6pXxWVvxYR6y5YyQ00JgkXfXfQBg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJpRGUycnhYZXlTTUFFck5Ic2FncG9nIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE3OTk5OTk5OTksImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.WuUdmb1xbtUzZS2jWZFeKH37azyw2i9ZUUJEPuPAlzV-uFhDfwTCH_hVvB6pXxWVvxYR6y5YyQ00JgkXfXfQBg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "lifetime"
+        }
+      },
+      {
+        "name": "expired_late",
+        "note": "now = exp + 31(오프셋 있음)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"WCbvnE5r-PoHCjV14akSHA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22574362766e4535722d506f48436a563134616b534841222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "3Qgq0tZFkmCu6fR8VsOyloE1cK1Dcp1-c25lPK5tvfEOlQihCST7sT4yficJu8Zng5aSWLyWwe-F84k9iUiHAg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJXQ2J2bkU1ci1Qb0hDalYxNGFrU0hBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.3Qgq0tZFkmCu6fR8VsOyloE1cK1Dcp1-c25lPK5tvfEOlQihCST7sT4yficJu8Zng5aSWLyWwe-F84k9iUiHAg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000091,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "expired"
+        }
+      },
+      {
+        "name": "future_iat",
+        "note": "now = iat − 31(미래 iat)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"lq2hbxRLwq1Ej_DllJ5ZNA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a226c7132686278524c777131456a5f446c6c4a355a4e41222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "-gXx_CzBTyEHthAtF2MAFcNV9T1eD-jriZ3t3EOUYSiPoVu2CZJ0iIGEgKxhSi5H4T68LFu_2PZiXhFRf6FGBg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJscTJoYnhSTHdxMUVqX0RsbEo1Wk5BIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.-gXx_CzBTyEHthAtF2MAFcNV9T1eD-jriZ3t3EOUYSiPoVu2CZJ0iIGEgKxhSi5H4T68LFu_2PZiXhFRf6FGBg",
+        "check": {
+          "purpose": "connect",
+          "now": 1799999969,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "expired"
+        }
+      },
+      {
+        "name": "no_offset_late",
+        "note": "오프셋 없음 — now = exp + 121",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"cLK1L8ZInX7Drk2392mo4w\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22634c4b314c385a496e583744726b323339326d6f3477222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "k4hnK2k0KXNgYNzmw5pKvcFmMyam25BZ-cVA9MmUdg7NHdhfwdFIBDG0UzWAIg-6Geug9rJUy24vmz9YMrpvCQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJjTEsxTDhaSW5YN0RyazIzOTJtbzR3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.k4hnK2k0KXNgYNzmw5pKvcFmMyam25BZ-cVA9MmUdg7NHdhfwdFIBDG0UzWAIg-6Geug9rJUy24vmz9YMrpvCQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000181,
+          "offset": null,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "expired"
+        }
+      },
+      {
+        "name": "pc_clock_wrong_without_offset",
+        "note": "PC 시계가 한 시간 늦고 오프셋을 모름",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"ENVTYYe8p_LxeDenWMDSiQ\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22454e565459596538705f4c786544656e574d44536951222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "rqusK43C4GqNLXJBWbxZq4Rh4dn3SfGpkUES0FLKSzWIuGoCSE6HB4I8RFhJfNErqohND-a_QHt8eMS6HZ68BQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJFTlZUWVllOHBfTHhlRGVuV01EU2lRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.rqusK43C4GqNLXJBWbxZq4Rh4dn3SfGpkUES0FLKSzWIuGoCSE6HB4I8RFhJfNErqohND-a_QHt8eMS6HZ68BQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1799996410,
+          "offset": null,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "expired"
+        }
+      },
+      {
+        "name": "other_env",
+        "note": "다른 환경",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"ssGgiv782JidCTPbZPSz5A\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4F\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a227373476769763738324a6964435450625a50537a3541222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433446222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "lu5GY_fiWEmKjl53e_3Tjjsb0GHWtcKScOYe8q16yBg50HBcm9BL4pRkzd_vHLJFqIdJEbwnjge34fIG7HPgDg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJzc0dnaXY3ODJKaWRDVFBiWlBTejVBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEYiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.lu5GY_fiWEmKjl53e_3Tjjsb0GHWtcKScOYe8q16yBg50HBcm9BL4pRkzd_vHLJFqIdJEbwnjge34fIG7HPgDg",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "env"
+        }
+      },
+      {
+        "name": "wrong_epk",
+        "note": "환경 공개키 해시가 이 PC 것이 아님",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"CZxN01iYTKUv9xoUadpazA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22435a784e30316959544b557639786f55616470617a41222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a2241414141414141414141414141414141414141414141222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "tHJXxd9DdCHZqnKlFjuxAQBKoOWjaqqX5ZeGzYDwL2J3yyiZnY3W3hJIcvIPiNFooOqqc-vMlI4nIgfhFbauAw",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJDWnhOMDFpWVRLVXY5eG9VYWRwYXpBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJBQUFBQUFBQUFBQUFBQUFBQUFBQUFBIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.tHJXxd9DdCHZqnKlFjuxAQBKoOWjaqqX5ZeGzYDwL2J3yyiZnY3W3hJIcvIPiNFooOqqc-vMlI4nIgfhFbauAw",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "env_key"
+        }
+      },
+      {
+        "name": "other_account",
+        "note": "다른 계정",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"Xx9IUM3Wdv5R9SlAdiClBg\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"ffffffffffffffff\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a2258783949554d33576476355239536c416469436c4267222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2266666666666666666666666666666666222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "twO53rp2bozOKAMjIoCISsuDclf72P_tpLvhvVMQTMfJ43MMQfWFEeWOxPdV09d6dZwfVrmsXfpGDuV6jz03AA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJYeDlJVU0zV2R2NVI5U2xBZGlDbEJnIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiJmZmZmZmZmZmZmZmZmZmZmIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.twO53rp2bozOKAMjIoCISsuDclf72P_tpLvhvVMQTMfJ43MMQfWFEeWOxPdV09d6dZwfVrmsXfpGDuV6jz03AA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "account"
+        }
+      },
+      {
+        "name": "other_client_key",
+        "note": "cpk 가 Noise 상대 정적키가 아님",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"0yWRUKP0SVKYojG9dreNdw\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a2230795752554b503053564b596f6a47396472654e6477222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a22516b4a43516b4a43516b4a43516b4a43516b4a43516b4a43516b4a43516b4a43516b4a43516b4a43516b49222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "XUPCNVDdoYluWBZzpH42YLlXlqAYIfaZOleIeglVTPwFCF5yDcZIIw5_uBl1zZ3U_Q_oTRsBm7YNdgOGl08UDA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiIweVdSVUtQMFNWS1lvakc5ZHJlTmR3IiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJRa0pDUWtKQ1FrSkNRa0pDUWtKQ1FrSkNRa0pDUWtKQ1FrSkNRa0pDUWtJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.XUPCNVDdoYluWBZzpH42YLlXlqAYIfaZOleIeglVTPwFCF5yDcZIIw5_uBl1zZ3U_Q_oTRsBm7YNdgOGl08UDA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "client_key"
+        }
+      },
+      {
+        "name": "purpose_mismatch",
+        "note": "link 허가증을 접속(connect)에",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"abEC_dCpTOF7BjzjiawMLQ\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"link\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22616245435f644370544f4637426a7a6a6961774d4c51222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a226c696e6b222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "tlkQTUi8eI4oveuLneRQMZxHAZZ-dM0c6FcNls6_U_2deeHJIJDnGw6Fll8D4gLFsy5kn3VZxNyzYkHNTwVUBQ",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJhYkVDX2RDcFRPRjdCanpqaWF3TUxRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoibGluayIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.tlkQTUi8eI4oveuLneRQMZxHAZZ-dM0c6FcNls6_U_2deeHJIJDnGw6Fll8D4gLFsy5kn3VZxNyzYkHNTwVUBQ",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "purpose"
+        }
+      },
+      {
+        "name": "connect_cid_mismatch",
+        "note": "접속 허가증의 cid 가 그 기기 cid 와 다름",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"zfp8q7Ul7j_1Eafj8pLt0Q\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4F\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a227a6670387137556c376a5f314561666a38704c743051222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433446222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "CqTB1BYIgpoEAJMd-HAMbT1PR2hNXSjJeGmoc59oL9pwCikZhkRUzVGsZqy31V_tBn2vO2wPkqC_Oy1g_9pqDA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJ6ZnA4cTdVbDdqXzFFYWZqOHBMdDBRIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEYiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.CqTB1BYIgpoEAJMd-HAMbT1PR2hNXSjJeGmoc59oL9pwCikZhkRUzVGsZqy31V_tBn2vO2wPkqC_Oy1g_9pqDA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "client"
+        }
+      },
+      {
+        "name": "claim_device_has_cid",
+        "note": "claim 은 cid 가 없는 QR 기기만",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"nSi1qXrKEzHkwx1eZl111A\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"claim\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a226e5369317158724b457a486b777831655a6c31313141222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636c61696d222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "IEesBnknrCR-z4oyx-ZDkdJA_ykzRu3TBOAlVKMZeAphXkpesuz2YT5SAIuih0MJ5SuuGt9lW1MXdkGtOBHTBg",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiJuU2kxcVhyS0V6SGt3eDFlWmwxMTFBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY2xhaW0iLCJjYXAiOiJyZXBseSIsInAycCI6MX0.IEesBnknrCR-z4oyx-ZDkdJA_ykzRu3TBOAlVKMZeAphXkpesuz2YT5SAIuih0MJ5SuuGt9lW1MXdkGtOBHTBg",
+        "check": {
+          "purpose": "claim",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "client"
+        }
+      },
+      {
+        "name": "device_permit_acct_mismatch",
+        "note": "기기에 남은 검증된 계정과 다름(PC 가 다른 계정에 다시 묶인 경우)",
+        "payload": "{\"v\":1,\"kid\":\"test-1\",\"jti\":\"7aEEmVvHy3-qaiTSkuSzdA\",\"iat\":1800000000,\"exp\":1800000060,\"acct\":\"0a1b2c3d4e5f6a7b\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"epk\":\"Bf53KgLtUplkZLRYxDIZ6Q\",\"cid\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4E\",\"cpk\":\"JoNwESBfyvuThGxoGFj3zaW_AJs-yfpUhCq6noMMCFI\",\"pur\":\"connect\",\"cap\":\"reply\",\"p2p\":1}",
+        "signing_input_hex": "636f6e6f74692d72656d6f74652d7065726d69742f31007b2276223a312c226b6964223a22746573742d31222c226a7469223a22376145456d56764879332d71616954536b75537a6441222c22696174223a313830303030303030302c22657870223a313830303030303036302c2261636374223a2230613162326333643465356636613762222c22656e76223a2230314a395a4b33563551385732583459365a3841304232433444222c2265706b223a22426635334b674c7455706c6b5a4c52597844495a3651222c22636964223a2230314a395a4b33563551385732583459365a3841304232433445222c2263706b223a224a6f4e7745534266797675546847786f47466a337a61575f414a732d79667055684371366e6f4d4d434649222c22707572223a22636f6e6e656374222c22636170223a227265706c79222c22703270223a317d",
+        "sig_b64url": "RPA36jropKnGn_DmDkXsnF8RjtsF-wnEX7Khpq3fI27UAwRINaoDP1IZAyCoDI-6nnpauw2nAK9WUVQLNnKGBA",
+        "permit": "cp1.eyJ2IjoxLCJraWQiOiJ0ZXN0LTEiLCJqdGkiOiI3YUVFbVZ2SHkzLXFhaVRTa3VTemRBIiwiaWF0IjoxODAwMDAwMDAwLCJleHAiOjE4MDAwMDAwNjAsImFjY3QiOiIwYTFiMmMzZDRlNWY2YTdiIiwiZW52IjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEQiLCJlcGsiOiJCZjUzS2dMdFVwbGtaTFJZeERJWjZRIiwiY2lkIjoiMDFKOVpLM1Y1UThXMlg0WTZaOEEwQjJDNEUiLCJjcGsiOiJKb053RVNCZnl2dVRoR3hvR0ZqM3phV19BSnMteWZwVWhDcTZub01NQ0ZJIiwicHVyIjoiY29ubmVjdCIsImNhcCI6InJlcGx5IiwicDJwIjoxfQ.RPA36jropKnGn_DmDkXsnF8RjtsF-wnEX7Khpq3fI27UAwRINaoDP1IZAyCoDI-6nnpauw2nAK9WUVQLNnKGBA",
+        "check": {
+          "purpose": "connect",
+          "now": 1800000010,
+          "offset": 0,
+          "device_cid": "01J9ZK3V5Q8W2X4Y6Z8A0B2C4E",
+          "device_permit_acct": "ffffffffffffffff"
+        },
+        "expect": {
+          "ok": false,
+          "reject": "account"
+        }
+      }
+    ]
+  },
+  "pop": {
+    "env_sk_hex": "a8fdc98de7f65aec9ae467e1830c15fa555fcda62a8bd9f92b20adc42ee596db",
+    "env_pub_b64url": "qyZ15W8Vmex1UHXJtUKf8K5IfOecnRGB9gjMSnoeuW4",
+    "srv_eph_sk_hex": "1b15e6046446b3c1d03e716c7be8c10bddf025e0a732556e9d56ab4bad1ca577",
+    "srv_eph_pub_b64url": "1HLvuFu04I43lECwZaSe8WSpESMkaVkzEb4Ldn53Oj8",
+    "challenge_b64url": "5OGV4AEW6GPkNLX8koLJ80RnQWfcnzd_n9DQ3PoCNd4",
+    "acct": "0a1b2c3d4e5f6a7b",
+    "x25519_hex": "1830d34024c79dff1ae596f7d5ee8950b5a2a8ddab54668b89eb8d5542483a72",
+    "hmac_input_hex": "636f6e6f74692d656e762d706f702f31e4e195e00116e863e434b5fc9282c9f344674167dc9f377f9fd0d0dcfa0235deab2675e56f1599ec755075c9b5429ff0ae487ce79c9d1181f608cc4a7a1eb96e30613162326333643465356636613762",
+    "pop_b64url": "Qu5f_2vmi_2ceJiVo_9USx7X24YlxeWb6EQT7MB5z-Y"
+  },
+  "pkce": {
+    "verifier": "0gTUlzn8uLLnvK_UeKdGr94al3MwI6Z5N4C0Dfful-I",
+    "challenge_s256": "6FFWstja-8yFmkbYKbvOtQnhjvjI_VIaiXA3UjzJimY"
+  },
+  "offer_code": {
+    "salt": "conoti-ai-offer/1",
+    "rounds": 100000,
+    "cases": [
+      {
+        "input": "abcd efgh jkmn",
+        "normalized": "ABCDEFGHJKMN",
+        "s_hex": "968385e36da23c33544bb79903ead334d9f40a2052ce1faea8003962ab6d81ab"
+      },
+      {
+        "input": "ILO0-0000-0000",
+        "normalized": "110000000000",
+        "s_hex": "e026fd73b7c3c882840351eae9cd6e3dfc945abfe0496e159b3e539402756125"
+      },
+      {
+        "input": "abcd-efgh-jkmn",
+        "normalized": "ABCDEFGHJKMN",
+        "s_hex": "968385e36da23c33544bb79903ead334d9f40a2052ce1faea8003962ab6d81ab"
+      }
+    ]
+  },
+  "names": {
+    "unnamed": "이름 없는 기기",
+    "max_codepoints": 40,
+    "cases": [
+      {
+        "name": "controls_and_spaces",
+        "input": "  iPhone\u0000\n 15 ",
+        "output": "iPhone 15"
+      },
+      {
+        "name": "rtl_override",
+        "input": "‮evil‬",
+        "output": "evil"
+      },
+      {
+        "name": "zero_width",
+        "input": "a​b",
+        "output": "ab"
+      },
+      {
+        "name": "only_invisible_fillers",
+        "input": "ㅤﾠᅟ⠀͏឴",
+        "output": "이름 없는 기기"
+      },
+      {
+        "name": "only_combining_marks",
+        "input": "́́",
+        "output": "이름 없는 기기"
+      },
+      {
+        "name": "fullwidth_nfkc",
+        "input": "ＡＢＣ　ｘ",
+        "output": "ABC x"
+      },
+      {
+        "name": "variation_selectors",
+        "input": "a️b󠄀c",
+        "output": "abc"
+      },
+      {
+        "name": "plain_korean",
+        "input": "민지의 iPhone",
+        "output": "민지의 iPhone"
+      },
+      {
+        "name": "blank",
+        "input": "   ",
+        "output": "이름 없는 기기"
+      },
+      {
+        "name": "cut_at_40_codepoints",
+        "input": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "output": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      }
+    ]
+  },
+  "relay_frames": {
+    "host_v1": "{\"t\":\"host\",\"v\":1,\"secret\":\"_dgN2mxnfs0Ao8lOZkLFJ-SCKqkGRV3YIytt8L5D6PE\",\"app\":\"0.12.0\"}",
+    "host_env": "{\"t\":\"host\",\"v\":1,\"secret\":\"_dgN2mxnfs0Ao8lOZkLFJ-SCKqkGRV3YIytt8L5D6PE\",\"app\":\"0.12.0\",\"env_auth\":\"eyJ0ZXN0IjoxfQ.test.token\",\"links\":1}",
+    "ready_env": "{\"t\":\"ready\",\"room\":\"VFXQsnqnSpeuu5pz3fEBzQ\",\"env\":\"01J9ZK3V5Q8W2X4Y6Z8A0B2C4D\",\"now\":1800000000,\"ping\":120,\"p2p\":1,\"plan\":{\"notice_id\":\"n-01\",\"kind\":\"grace\",\"grace_until\":\"2027-01-15T00:00:00Z\"}}",
+    "note_kinds": [
+      "client_revoked",
+      "cap_changed",
+      "env_removed",
+      "env_suspended",
+      "env_reactivated",
+      "p2p_off"
+    ]
+  }
+}

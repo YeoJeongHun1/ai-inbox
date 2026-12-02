@@ -1,10 +1,12 @@
 [package]
 name = "ai-inbox"
-version = "0.10.1"
-description = "AI Inbox — Claude Code·Codex 요청을 채팅처럼 모아 보는 데스크톱 앱"
-authors = ["YeoJeongHun"]
-license = "MIT"
-repository = "https://github.com/YeoJeongHun1/ai-inbox"
+version = "0.14.0"
+description = "Conoti AI — Claude Code·Codex 요청을 채팅처럼 모아 보는 데스크톱 앱"
+authors = ["ELD"]
+# 0.12.0 부터 ELD 이용 조건(SPDX 식별자 없음 — 레포 루트 LICENSE 가 요약, 전문은 릴리스 저장소의 TERMS.md).
+# 0.10.1 까지의 MIT 배포분은 그대로다(LICENSE 5항)
+license-file = "../LICENSE"
+repository = "https://github.com/YeoJeongHun1/conoti-ai"
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -26,12 +28,12 @@ tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
-tauri-plugin-single-instance = "2"
 tauri-plugin-autostart = "2"
 # 새 버전 — GitHub 릴리스의 서명된 업데이트만 받는다(공개키 고정)
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# raw_value: 허용 확인 훅이 질문 도구의 원래 칸을 받은 바이트 그대로 되돌린다(prompt_hook.rs — 새 크레이트 아님, 기능만)
+serde_json = { version = "1", features = ["preserve_order", "raw_value", "float_roundtrip"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 dirs = "6"
 chrono = { version = "0.4", features = ["serde"] }
@@ -42,25 +44,67 @@ sha2 = "0.10"
 # 코노티 연결(선택 기능)에서만 쓰는 HTTPS 클라이언트 — rustls, 네이티브 TLS 없음
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 snow = "0.9"
+# 계정 허가증 Ed25519 검증·환경 소유 증명 HMAC — 잠금 파일에 이미 있는 판(rustls 경유)을 그대로 쓴다(새 크레이트 아님)
+ring = "0.17"
 base64 = "0.22"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+# 기기·환경 이름 표준화(NFKC · 유니코드 범주 · 기본 무시 문자) — 잠금 파일에 이미 있는 판(idna 경유)을 그대로 쓴다
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 tungstenite = { version = "0.24", default-features = false, features = ["rustls-tls-webpki-roots", "handshake"] }
+# 중계 연결 — 같은 tungstenite 0.24·같은 rustls+webpki 루트를 tokio 위에서(0.5초 읽기 폴링 대신 사건 채널, 설계 §7-2)
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# 직접 연결(P2P) — 빌드 기능 `p2p` 에서만(기본 꺼짐). 켜는 조건은 relay/p2p/mod.rs 머리말(직접 연결 성공률 측정 통과 + 퍼즈 + 리뷰 + 출시 승인)
+webrtc = { version = "=0.21.0", optional = true }
+# webrtc 0.21 이 설정 타입(NetworkType·MulticastDnsMode)을 rtc 경로로만 내놓아 같은 버전을 이름으로 가져온다(새 크레이트 아님)
+rtc = { version = "=0.21.0", default-features = false, optional = true }
+async-trait = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
 getrandom = "0.2"
 semver = "1"
+# 코노티 계정 로그인 — 토큰·일회 코드·PKCE verifier 를 놓을 때 메모리를 지운다(account_login/secret.rs). 잠금 파일에 이미 있는 판(rustls 경유) — 새 크레이트 아님
+zeroize = "1"
 # 이미지 첨부 — 형식 확인·썸네일(풀기 전에 크기 한도를 건다). 코덱은 네 가지만
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# 기록 폴더 감시 — 바뀌면 수집 틱을 바로 깨운다(1.5초 폴링은 백업). macOS FSEvents · Windows ReadDirectoryChangesW · Linux inotify
+notify = { version = "8.2.2", default-features = false, features = ["macos_fsevent"] }
+
+[features]
+default = []
+# WebRTC 직접 연결(데이터 채널 위 Noise). 꺼진 빌드에는 webrtc 코드·UDP 소켓이 없다(설계 §7-8 · §10-4 D-6)
+p2p = ["dep:webrtc", "dep:rtc", "dep:async-trait", "dep:bytes"]
+# 개발 서버 연결 — 내부 시험 빌드 전용(`scripts/build-app.sh --dev-server`). **기본(공개 릴리스) 빌드에는 없다**: 꺼진 빌드는 운영 서버에만
+# 붙고, 개발 서버 주소·선택·개발 허가증 키가 컴파일되지 않는다(`relay/mod.rs` 머리말 · `scripts/assert-no-dev.py` 가 산출물에서 확인)
+dev-server = []
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# 자동 시작 항목 이행(rename_mac.rs) — 로그인 항목에서 꺼 둔 옛 항목인지 ServiceManagement 에 묻는다. 잠금 파일에 이미 있는 판(tauri 경유)을 그대로 쓴다(새 크레이트 아님)
+objc2 = "0.6"
+# 코노티 계정 로그인 refresh 토큰을 macOS 키체인(일반 암호)에 — 잠금 파일에 이미 있는 판(rustls-platform-verifier 경유)을 그대로, 새 크레이트 아님.
+# 기본 기능을 더하지 않는다(이미 켠 쪽과 합쳐져 빌드가 바뀌지 않는다)
+security-framework = { version = "3", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Globalization", "Win32_System_JobObjects", "Win32_Security"] }
+# 단일 실행 — Windows 만(세션 이름공간의 이름 있는 뮤텍스 + 숨은 창). macOS·Linux 는 src/single.rs(사용자 전용 폴더의 잠금·소켓 —
+# 이 플러그인은 모두가 쓰는 /tmp 의 고정 소켓 이름을 써서 다른 사용자가 먼저 잡을 수 있었다)
+tauri-plugin-single-instance = "2"
+# Win32_Security_Credentials: 코노티 계정 로그인 refresh 토큰을 자격 증명 관리자에(account_login/store.rs) — 같은 판의 기능 하나, 새 크레이트 아님
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_Globalization", "Win32_System_JobObjects", "Win32_Security", "Win32_Security_Credentials"] }
+# 자동 시작 항목 이행(rename_win.rs) — 레지스트리 값을 UTF-16 그대로 읽고 쓴다. 잠금 파일에 이미 있는 판(embed-resource 경유)을 그대로 쓴다(새 크레이트 아님)
+winreg = "0.55"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [dev-dependencies]
 # 자동 시작 토글(tauri-plugin-autostart)이 쓰는 라이브러리와 같은 것 — 시험이 가짜 HOME 에서 실제로 로그인 항목(plist)을 만드는지 본다
 auto-launch = "0.5"
+# 모의 실행기(tauri::test, 의존성 없는 기능) — 실제 업데이터 플러그인으로 저장소 브리지를 시험한다(tests/update_bridge.rs). 시험 빌드에만
+tauri = { version = "2", features = ["test"] }
 
 [profile.release]
 codegen-units = 1
@@ -68,3 +112,11 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# `cargo clippy --all-targets -- -D warnings` 기준(0.14.0). 아래는 이 레포의 문체라 끈다 — 튜플을 묶은 반환 타입 · 인자 많은 내부 함수 ·
+# 들여 쓰지 않고 이어 쓰는 한국어 문서 주석 목록 · `to_*`/`is_*` 이름의 값 메서드. 그 밖의 경고는 고쳐서 0 으로 둔다
+[lints.clippy]
+type_complexity = "allow"
+too_many_arguments = "allow"
+doc_lazy_continuation = "allow"
+wrong_self_convention = "allow"

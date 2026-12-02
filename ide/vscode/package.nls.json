@@ -1,0 +1,5 @@
+{
+  "displayName": "Conoti AI — terminal session bridge",
+  "description": "Lets the Conoti AI desktop app apply session settings (/model, /effort, permission mode) to Claude Code sessions running in this IDE's integrated terminal. Local only: a private socket in the app's data folder, no network.",
+  "cmd.status": "Show bridge status"
+}

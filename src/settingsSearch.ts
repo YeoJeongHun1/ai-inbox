@@ -147,3 +147,16 @@ export function searchSettings<E extends SearchableEntry>(
 export function flatHits<E extends SearchableEntry>(groups: readonly SearchGroup<E>[]): SearchHit<E>[] {
   return groups.flatMap((g) => g.hits);
 }
+
+/** 같은 결과 줄에서 mouseup 이 먼저 온 뒤 이 시간 안에 온 mousedown 은 늦게 도착한 클릭의 앞쪽으로 본다 */
+export const LATE_DOWN_MS = 600;
+
+/**
+ * 늦게 온 mousedown 이 클릭인가 — 입력기(한글 등)가 검색어를 붙들고 있을 때 macOS WebKit 은 mousedown 을 입력기에 먼저 넘겼다가
+ * mouseup 뒤에 보낸다(페이지엔 mouseup → mousedown 순서, click 없음). 같은 줄의 mouseup(`upAt`)이 방금(`LATE_DOWN_MS` 안) 있었으면 참.
+ */
+export function lateDownIsClick(upAt: number | null, now: number): boolean {
+  if (upAt === null) return false;
+  const dt = now - upAt;
+  return dt >= 0 && dt < LATE_DOWN_MS;
+}

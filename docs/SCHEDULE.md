@@ -4,7 +4,7 @@
 
 ## 1. 원칙
 
-- **AI Inbox 가 켜져 있는 PC 에서만 동작한다**(안 A). 시각·내용은 이 PC 의 SQLite 에만 있고 서버에 저장하지 않는다(폰 연결 규격 §1 약속 그대로). PC 가 꺼진 동안 폰에서 거는 예약은 없다.
+- **Conoti AI 가 켜져 있는 PC 에서만 동작한다**(안 A). 시각·내용은 이 PC 의 SQLite 에만 있고 서버에 저장하지 않는다(폰 연결 규격 §1 약속 그대로). PC 가 꺼진 동안 폰에서 거는 예약은 없다.
 - **못 받는 예약은 자동으로 보내지 않고 알림만 간다.** 세션이 꺼져 있거나(또는 훅 없는 터미널·권한 승인 대기에서 멈춤) 받을 수 없으면 대기(`held`)로 두고 알림 1회, 다시 받을 수 있게 되면 1회 더 — 그 뒤 사용자가 **보내기/버리기**를 고른다.
   예약에서 온 줄은 꺼진 세션·쉬는 백그라운드 세션을 `claude --bg --resume` 으로 **이어서 실행하지 않는다**(`conoti::Opts.scheduled` — 폰 답을 위한 "꺼진 세션 이어서 실행" 설정이 켜져 있어도).
 - **전권 우회는 어디에도 없다.** 앱은 `claude`·`codex` 에 권한 옵션을 붙이지 않고(`deliver.rs` 는 옛날부터 사용자 기본 권한 그대로), 예약은 그 세션이 지금 쓰는 권한 설정 그대로 실행된다.
@@ -17,7 +17,7 @@
 | 표 | `db.rs` v14 | `schedule`(예약) · `schedule_run`(회차) · `schedule_att`(이미지) · `quiet_window`(방해금지 창) · `busy_rule`(세션·태그 규칙) · `sched_allow`(허용 세션) + `conoti_reply.sched`(예약에서 온 줄의 회차 키) + `relay_device.can_schedule` |
 | 발사기 | `sched.rs` `tick(conn, now, probe)` | 전달 스레드(`spawn_phone`, 2초)가 파이프라인 틱 앞에서 부른다. `now` 는 인자(시험이 가짜 시계를 넣는다), 세션 상태는 `Probe`(시험이 가짜) |
 | 대기열 | `conoti.rs` `Pipeline` | 시각이 되면 **그때** `conoti_reply` 에 한 줄(`received_at` = 발사 시각 → 받은 뒤 3시간 상한이 발사 기준, `sched` 표식). PC 가 만든 예약은 `device='desktop'`, **폰이 만든 예약은 그 기기 pid** — 폰 답과 같은 겹(데스크톱 확인 · 전달 직전 세션 차단·전체 멈춤·기기 허용(답·예약)·해제)을 탄다(폰 말 10분 규칙만 빼고 예약 쪽 정체 규칙). 파이프라인은 `wrap_sched` 머리말로 감싸고 `Opts{scheduled:true}` 로 넘긴다 |
-| 머리말 | `conoti::SCHED_HEADER` | "AI Inbox 예약 메시지 (사용자가 미리 예약해 둔 시각에 자동으로 전달됨)" — 수집 때 떼고 요청 출처를 `sched` 로 남긴다(화면 "나 · AI Inbox 예약", 문서·`markdown.ts` 도 같은 구성) |
+| 머리말 | `conoti::SCHED_HEADER` | "Conoti AI 예약 메시지 (사용자가 미리 예약해 둔 시각에 자동으로 전달됨)" — 수집 때 떼고 요청 출처를 `sched` 로 남긴다(화면 "나 · Conoti AI 예약", 문서·`markdown.ts` 도 같은 구성). 0.11 이하의 "AI Inbox 예약 메시지 …"(`LEGACY_SCHED_HEADER`)도 같게 읽는다 |
 | 화면 | `ScheduleDialog.tsx`(만들기·고치기) · `ScheduleList.tsx`(목록·취소·보내기/버리기) · 설정 "예약 전송" · 입력창 시계 버튼·"예약 N" 칩 · 사이드바 시계(배지) | |
 | 폰 | `relay/rpc.rs` `sched_*` · `tag_*` | 규격 `docs/RELAY.md` §4-3·§4-4 |
 
@@ -40,7 +40,7 @@ active(next_due_at) ──시각이 됨(늦음 ≤ 2분)──▶ pending ──
 - **폰이 누른 "보내기"**(held 의 `sched_act send`): 그 기기의 폰 답 줄(머리말도 폰 답)로 넣어 누를 때와 넣기 직전에 폰 답과 같은 검사(답·예약 허용·전체 멈춤·세션 차단)를 받는다. 그사이 PC 가 거두면(기기 해제 포함) 넣지 않고 회차는 다시 held(만든 쪽이 고른다). PC 앞에서 누른 보내기는 입력창과 같은 데스크톱 경로. 보내기를 잡은(`sending`) 뒤 실패하면(잠금 경합으로 BEGIN·COMMIT 실패 등) ROLLBACK 하고 held 로 되돌리며, 앱이 그 사이 꺼져 `sending` 에 남은 회차는 2분 뒤 틱이 held 로 되돌린다.
 - **재알림**: 사유가 세션 상태인 것(`ended`·`terminal`·`perm`)만 다시 받을 수 있게 됐을 때 1회. 하루 한도·정책·미룸 한도 같은 사유는 재알림하지 않는다.
 
-## 4. 정책 (사용자 결정 반영)
+## 4. 정책
 
 **놓쳤을 때(예약마다)** — `run_once` · `skip` · `within N분`. 기본 제안: `within 60분`(1회성·"N분 뒤" 모두).
 
@@ -59,7 +59,7 @@ active(next_due_at) ──시각이 됨(늦음 ≤ 2분)──▶ pending ──
 
 ## 5. 권한 — "예약 처리 정책" 목록 (설정 → 예약 전송)
 
-사용자 요청: 예약 처리 정책을 목록에서 고른다.
+예약 처리 정책은 목록에서 고른다.
 
 | 선택 | 동작 |
 |---|---|
@@ -72,7 +72,7 @@ active(next_due_at) ──시각이 됨(늦음 ≤ 2분)──▶ pending ──
 
 - **모드를 아는 길**: 훅 페이로드의 `permission_mode`(공식 값: `default` · `plan` · `acceptEdits` · `auto` · `dontAsk` · `bypassPermissions`, 수동(Manual)은 `default` 로 온다). 이미 `hook_event.detail` 에 저장하고 있어 **스키마 변경 없이** 마지막 값(`sched::last_permission_mode`)을 쓴다. 훅이 아직 기록을 남기지 않았거나 오래돼 정리됐으면 **"확인 불가"**(`unknown`)로 안내한다. 모드는 세션 중에 바뀔 수 있어 마지막 훅 값일 뿐이다.
 - **판정**(`sched::perm_info`): `bypassPermissions` → 고지만(`notice`) · 그 밖과 확인 불가 → `warn`(사용자가 그 세션의 안내를 끄지 않았다면). "이 세션은 다시 안 보기"는 `meta` 의 `sched.warn_off.<세션>` 한 줄(마이그레이션 없음).
-- **화면**(`ScheduleDialog`): 경고 패널 — 모드별 현재 상태 한 줄 + **제약**(승인이 필요한 도구 호출에서 멈춤 → 예약은 처리되지 않고 대기·10분 뒤 "승인 필요" 알림·7일 뒤 만료 / AI Inbox·폰에서 승인 불가 / 모드가 바뀌면 안내와 달라질 수 있음) + **사전 세팅**(터미널 `Shift+Tab` 으로 모드 순환 · `--permission-mode`/`--dangerously-skip-permissions` 로 시작한 세션에서만 나타나는 모드 · 설정 `permissions.allow` 규칙으로 도구 미리 허용(사용자 설정은 모든 세션에 적용) · 예약이 쓸 도구 미리 확인) + 공식 문서 링크. 근거: code.claude.com/docs/en/permission-modes · /en/permissions. 근거가 불확실한 세부(규칙 문법 등)는 적지 않고 링크만 둔다.
+- **화면**(`ScheduleDialog`): 경고 패널 — 모드별 현재 상태 한 줄 + **제약**(승인이 필요한 도구 호출에서 멈춤 → 예약은 처리되지 않고 대기·10분 뒤 "승인 필요" 알림·7일 뒤 만료 / Conoti AI·폰에서 승인 불가 / 모드가 바뀌면 안내와 달라질 수 있음) + **사전 세팅**(터미널 `Shift+Tab` 으로 모드 순환 · `--permission-mode`/`--dangerously-skip-permissions` 로 시작한 세션에서만 나타나는 모드 · 설정 `permissions.allow` 규칙으로 도구 미리 허용(사용자 설정은 모든 세션에 적용) · 예약이 쓸 도구 미리 확인) + 공식 문서 링크. 근거: code.claude.com/docs/en/permission-modes · /en/permissions. 근거가 불확실한 세부(규칙 문법 등)는 적지 않고 링크만 둔다.
 - **폰**: `sessions` 항목·`sched_add`/`sched_list` 결과에 선택 필드 `perm`·`sched_warn`, "다시 안 보기"는 `sched_warn_off`(RELAY §4-3). 폰에서 만든 예약도 같은 경고 대상이다.
 
 ### 도구 허용 목록을 강제할 수 있는가 — 조사 결과
@@ -91,7 +91,7 @@ active(next_due_at) ──시각이 됨(늦음 ≤ 2분)──▶ pending ──
 
 - 설정 "로그인하면 자동으로 실행"(`tauri-plugin-autostart`, macOS `LaunchAgent`)이 **실제로** `~/Library/LaunchAgents/ai-inbox.plist`(`RunAtLoad`, 실행 파일 경로)를 만들고 지우는지 가짜 HOME 에서 시험한다(`tests/autostart_plist.rs`). 진짜 로그인 항목은 건드리지 않았다.
 - 첫 예약을 만들 때 자동 시작이 꺼져 있으면 예약 창이 켜도록 권한다(체크 기본 켬, 한 번만 묻는다). 이후에도 꺼져 있으면 예약 창·설정에 경고를 띄운다.
-- 맥 절전: 발사 판정은 벽시계(`now` vs 예정 시각)라 절전에서 깨어난 첫 틱에 놓침 정책이 적용된다(맥미니는 절전하지 않는다 — 노트북 실측은 못 했다).
+- 맥 절전: 발사 판정은 벽시계(`now` vs 예정 시각)라 절전에서 깨어난 첫 틱에 놓침 정책이 적용된다(늘 켜 두는 데스크톱에서만 확인했다 — 절전하는 노트북 실측은 못 했다).
 - 설정의 "예약 전송 켜기"를 끄면 아무것도 발사하지 않는다(다시 켜면 놓친 예약은 각 예약의 정책을 따른다).
 
 ## 8. 한도

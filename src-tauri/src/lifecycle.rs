@@ -469,7 +469,7 @@ mod tests {
         seed(&c, "s7-gggggggg", "2026-01-01T00:00:00.000Z", 1);
         on_clear(&c, "s7-gggggggg", "2026-01-01T00:00:00.000Z");
         c.execute("INSERT INTO hook_event (session_id, event, at, detail) VALUES ('s7-gggggggg', 'SessionStart', '2026-01-01T00:00:00.050Z', '{\"source\":\"clear\"}')", []).unwrap();
-        assert!(sweep(&c, t0() + 1 * DAY).revived.is_empty());
+        assert!(sweep(&c, t0() + DAY).revived.is_empty());
     }
 
     #[test]

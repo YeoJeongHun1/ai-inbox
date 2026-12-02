@@ -20,7 +20,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::{db, paths, text, time};
+use crate::{db, oneshot, paths, text, time};
 
 #[path = "ingest_codex.rs"]
 mod cx;
@@ -29,23 +29,44 @@ mod cx;
 /// (읽음·별표 같은 사용자 상태는 upsert 가 건드리지 않으므로 보존된다).
 /// 15: Windows 에서 도구 대상 경로(`turn_touch`)를 드라이브 문자째(`C:/…`) 모은다(`tags::collect_touched`)
 /// 16: 앱에서 보낸 말(입력창·예약·폰 답)은 답 없이 끝나도 숨기지 않는다 — 그렇게 사라진 말을 다시 보이게
-pub const PARSER_VERSION: &str = "16";
+/// 17: 이름이 Conoti AI 로 바뀌어 세션 머리말이 둘(새·옛) — 두 머리말을 다 떼고 출처를 같게 매긴다(`conoti::strip_header`)
+/// 18: "답이 필요해요"(`needs_input`) 판정을 넓힘 — 끝 선택지 목록 건너뛰기·"고르세요" 같은 물음표 없는 물음, 조건부 끝맺음 인사는 제외(`text::ask_line`)
+/// 19: 질문 도구(AskUserQuestion) 단계에 물음뿐 아니라 선택지까지 여러 줄로 남긴다(`text::ask_question_text`) — 카드·알림이 접지 않고 보인다
+/// 20: 세션이 실제로 돈 공급자(`session.provider` — Codex `session_meta.model_provider`, Claude 는 기록의 API 표시 `claude_api_of`)를 모은다 ·
+///     질문 도구의 물음·선택지를 2,000자에서 자르지 않는다
+/// 21: 앱에서 보낸 설문 답의 민감 칸 값을 가린 채 저장한다(`prompt::mask_secrets` — 그 판부터 보낸 답에만 표시가 있다)
+/// 22: 민감 답 메아리는 그 답 요청의 단계·도구 결과·요약·태그 재료에도 같은 함수로 가린다.
+/// 23: 메아리 경계 — 한글·구두점은 경계(띄어 쓰지 않은 조사가 붙은 값도 가림) · 값은 보낸 말 줄에서 다시 읽고 규칙(`echo_rule`)만 저장해
+///     다시 읽어도 가림이 유지된다
+pub const PARSER_VERSION: &str = "24";
 
 const FINISHED: &[&str] = &["done", "interrupted", "stopped"];
+/// 모델을 부르지 않는 설정 명령 — 인자가 있어도 도는 동안부터 숨긴다(`flush_turn` 의 hidden)
+const LOCAL_SETTING_CMDS: [&str; 2] = ["/model", "/effort"];
 /// 이보다 오래 조용하고 프로세스도 없으면 멈춘 것으로 본다.
 const DEAD_QUIET_MS: i64 = 120_000;
 /// 앱이 꺼져 있던 동안 끝난 요청까지 한꺼번에 알리지 않는다.
 const NOTIFY_WINDOW_MS: i64 = 10 * 60_000;
+/// 부모가 쉬는 중에 실패한 하위는 부모의 후속 정리를 기다리지 않고 이만큼 뒤 알린다(그 안에 후속 정리가 끝나면 끝남 알림 하나로 —
+/// 본문에 "실패 k"). 수집 주기(1.5초) 두 번 안쪽
+const SUB_FAIL_DEBOUNCE_MS: i64 = 3_000;
+/// 1회성으로 숨긴 Codex 기록(`oneshot.rs`)의 `source_file.skipped` 표시 — 다시 켤 때 숨김을 이어 간다(세션 ID 칸은 비운다 · 0/1 은 원래 뜻)
+const SHOT_HIDDEN_MARK: i64 = 2;
 
 // ── 대화 기록 한 줄 (필요한 칸만) ──────────────────────────────────────────
 
 #[derive(Deserialize, Default)]
 struct Origin {
     kind: Option<String>,
+    /// 하위 에이전트가 부모에게 보낸 말(`kind=peer`)이면 그 하위의 `agentId` — 새 요청이 아니다(`subagent.rs`)
+    #[serde(rename = "senderTaskId")]
+    sender_task_id: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 struct Message {
+    /// API 가 준 메시지 ID — Anthropic 기본 API `msg_…` · Bedrock `msg_bdrk_…` · Vertex `msg_vrtx_…`
+    id: Option<String>,
     model: Option<String>,
     content: Option<Value>,
     usage: Option<Value>,
@@ -67,6 +88,8 @@ struct Line {
     #[serde(rename = "isApiErrorMessage", default)]
     is_api_error: bool,
     origin: Option<Origin>,
+    /// Claude Code 진입점(`cli` · `sdk-cli` = `claude -p` …) — 1회성 판별(`oneshot.rs`)
+    entrypoint: Option<String>,
     #[serde(rename = "promptSource")]
     prompt_source: Option<String>,
     message: Option<Message>,
@@ -94,6 +117,9 @@ struct Line {
     lines_removed: Option<i64>,
     /// 작업 도중 들어온 입력(`queued_command`) 등
     attachment: Option<Value>,
+    /// 도구 결과 줄의 `toolUseResult.agentId` 만(하위를 띄운 `Agent` 호출의 결과 — 큰 결과를 값으로 만들지 않는다)
+    #[serde(rename = "toolUseResult", default, deserialize_with = "crate::subagent::de_result_agent_id")]
+    result_agent_id: Option<String>,
 }
 
 // ── 요청 하나를 조립하는 누산기 ─────────────────────────────────────────────
@@ -165,6 +191,74 @@ struct Sub {
     background: bool,
     started_at: Option<String>,
     ended_at: Option<String>,
+    /// 띄운 `Agent` 호출 ID
+    tool_id: String,
+    /// Claude `agentId`(도구 결과·작업 알림 `task-id`·하위가 보낸 말 `senderTaskId` 에 같은 값)
+    key: Option<String>,
+    /// running | completed | failed | stopped
+    status: &'static str,
+    /// 알림의 `<subagent_tokens>`(표시용 — 요청 토큰에 더하지 않는다)
+    tokens: Option<i64>,
+    /// 알림 요약 한 줄(가림)
+    result: Option<String>,
+}
+
+impl Sub {
+    fn new(agent_type: String, description: String, background: bool, started_at: Option<String>, tool_id: String) -> Sub {
+        Sub { agent_type, description, background, started_at, ended_at: None, tool_id, key: None, status: "running", tokens: None, result: None }
+    }
+
+    fn finish(&mut self, at: &Option<String>, status: &'static str) {
+        if self.ended_at.is_none() {
+            self.ended_at = at.clone();
+        }
+        self.status = status;
+    }
+
+    fn apply(&mut self, at: &Option<String>, n: &crate::subagent::TaskNote) {
+        self.finish(at, crate::subagent::status_of_note(n.status.as_deref()));
+        if n.tokens.is_some() {
+            self.tokens = n.tokens;
+        }
+        let line = text::safe(text::first_line(&n.summary), 200);
+        if !line.trim().is_empty() {
+            self.result = Some(line);
+        }
+        if self.key.is_none() {
+            self.key = n.task_id.clone().filter(|k| crate::subagent::looks_like_agent_id(k));
+        }
+    }
+}
+
+/// 이번 읽기에서 메모리에 없는(이미 저장한) 요청의 하위 줄을 끝내는 알림 — 읽기를 마친 뒤 SQL 로 고친다
+#[derive(Clone, Debug)]
+struct LateSub {
+    /// 띄운 요청(prompt_uuid · 순번) — 모르면 열쇠로 찾는다(앱 재시작 뒤)
+    home: Option<(String, usize)>,
+    task_id: Option<String>,
+    tool_id: Option<String>,
+    at: Option<String>,
+    note: crate::subagent::TaskNote,
+}
+
+/// 부모가 쉬는 중(또는 다음 요청으로 넘어간 뒤)에 실패로 끝난 하위 — 이번 읽기에서 본 것. 저장하기 전에 DB 의 앞 상태와 대조해
+/// 새 실패만 알림 대기로 넘긴다(`Ingestor::settle_sub_fails`)
+#[derive(Clone, Debug)]
+struct SubFail {
+    /// 띄운 요청 prompt_uuid · 하위 순번
+    uuid: String,
+    seq: usize,
+    at: Option<String>,
+}
+
+/// 알림 대기 중인 하위 실패 — 짧은 유예(`SUB_FAIL_DEBOUNCE_MS`) 뒤 한 번. 그 사이 그 요청의 끝남 알림이 나가면 따로 알리지 않는다
+#[derive(Clone, Debug)]
+struct PendingFail {
+    turn_id: i64,
+    seq: i64,
+    session_id: String,
+    /// 수집기가 이 실패를 본 때(ms)
+    seen_ms: i64,
 }
 
 #[derive(Clone)]
@@ -178,6 +272,10 @@ struct TurnAcc {
     uuid: String,
     prompt_at: String,
     prompt_text: String,
+    /// 앱이 보낸 답 글의 민감 칸 답 줄(메모리만 — 이 요청의 응답에 다시 적힌 값을 가리는 재료, `prompt::EchoSource`). DB에는 저장하지 않는다.
+    echo_src: Option<crate::prompt::EchoSource>,
+    /// 작업 중에 받은 답의 재료. 이후 모델/도구 출력만 가리고 앞서 쓴 글은 건드리지 않는다.
+    echo_follow: Vec<crate::prompt::EchoSource>,
     slash: Option<String>,
     origin: String,
     source: Option<String>,
@@ -207,6 +305,10 @@ struct TurnAcc {
     touched: BTreeSet<String>,
     subs: Vec<Sub>,
     sub_by_tool: HashMap<String, usize>,
+    /// 하위 완료 알림 뒤 부모가 자동으로 이어 쓴 횟수(`turn.followups`)
+    followups: i64,
+    /// 이번 다시 돎이 하위 완료 알림 때문이다 — 끝남 알림을 다시 내지 않는다(요청당 한 번)
+    rerun_by_sub: bool,
     pending_ask: Option<String>,
     errors: i64,
     task_notes: i64,
@@ -236,6 +338,12 @@ impl TurnAcc {
             uuid,
             prompt_at: at,
             prompt_text: text,
+            echo_src: if matches!(origin, "inbox" | "sched") {
+                let raw = line.message.as_ref().and_then(|m| m.content.as_ref()).or(line.content.as_ref())
+                    .map(text::text_of).or_else(|| line.attachment.as_ref().and_then(|a| a.get("prompt")).map(text::text_of)).unwrap_or_default();
+                crate::prompt::echo_source(&raw)
+            } else { None },
+            echo_follow: Vec::new(),
             slash,
             origin: origin.to_string(),
             source: line.prompt_source.clone(),
@@ -262,6 +370,8 @@ impl TurnAcc {
             touched: BTreeSet::new(),
             subs: Vec::new(),
             sub_by_tool: HashMap::new(),
+            followups: 0,
+            rerun_by_sub: false,
             pending_ask: None,
             errors: 0,
             task_notes: 0,
@@ -296,9 +406,9 @@ impl TurnAcc {
         self.calls.len() as i64
     }
 
-    /// 앱(입력창·예약·폰 답)에서 보낸 말
+    /// 앱(입력창·예약·폰 답·이미지 위임 결과)에서 보낸 말
     fn from_app(&self) -> bool {
-        matches!(self.origin.as_str(), "inbox" | "sched") || self.prompt_text.starts_with(crate::conoti::REPLY_HEADER)
+        matches!(self.origin.as_str(), "inbox" | "sched" | "image" | "task") || crate::conoti::is_phone_reply(&self.prompt_text)
     }
 
     /// 모델이 아무것도 내놓지 못한 요청(호출 0·답 없음)
@@ -341,6 +451,12 @@ impl TurnAcc {
         }
     }
 
+    /// 부모가 원래 일을 마쳤다 — 멈춘 뒤 쉬는 중이거나, 멈춘 뒤 하위 완료 소식으로 후속 정리를 하는 중(`rerun_by_sub`).
+    /// 다른 하위의 완료 소식이 부모를 '작업 중'으로 되돌려도 원래 일이 끝난 것은 그대로다(갈림길 2 — 부모 끝난 뒤 실패는 바로)
+    fn past_own_work(&self) -> bool {
+        self.quiet_since_stop() || self.rerun_by_sub
+    }
+
     fn interrupted_last(&self) -> bool {
         match (&self.interrupted_at, &self.last_activity_at) {
             (Some(i), Some(a)) => i.as_str() >= a.as_str(),
@@ -360,11 +476,46 @@ struct SessionPatch {
     branch: Option<String>,
     version: Option<String>,
     model: Option<String>,
+    /// 실제로 돈 공급자 — Codex: `session_meta.model_provider` · Claude: `claude_api_of`(한 번이라도 기본 API 가 아니면 그것이 남는다)
+    provider: Option<String>,
     first_at: Option<String>,
     last_at: Option<String>,
     cost_usd: Option<f64>,
     lines_added: Option<i64>,
     lines_removed: Option<i64>,
+}
+
+impl SessionPatch {
+    /// Claude 응답 줄 하나의 API 표시를 더한다 — 기본 API 가 아닌 표시가 한 번이라도 있으면 그것을 남긴다(보수적으로)
+    fn note_api(&mut self, api: &'static str) {
+        if self.provider.as_deref().is_none_or(|p| p == ANTHROPIC) {
+            self.provider = Some(api.to_string());
+        }
+    }
+}
+
+const ANTHROPIC: &str = "anthropic";
+
+/// Claude 응답 줄이 어느 API 로 돌았나(응답 요약이 그 세션을 만든 회사로만 가게). 기록에 호스트는 없으니 남은 표시로 가른다:
+/// - `bedrock` · `vertex`: 메시지 ID 가 `msg_bdrk_` · `msg_vrtx_`
+/// - `anthropic`: claude 모델 이름(소문자·숫자·`-`·`.` — Bedrock `us.anthropic.…`·Vertex `…@날짜` 꼴이 아님) + 메시지 ID `msg_…` + 요청 ID `req_…`
+///   (Anthropic API 의 꼴. `ANTHROPIC_BASE_URL` 로 다른 회사의 호환 API 를 쓰면 모델 이름·ID 꼴이 달라 여기서 빠진다)
+/// - `other`: 그 밖(확신 못 하면 요약하지 않는다). 합성 줄(`<synthetic>`)은 None — 표시가 아니다
+fn claude_api_of(line: &Line, msg: &Message) -> Option<&'static str> {
+    let model = msg.model.as_deref()?;
+    if model.starts_with('<') {
+        return None;
+    }
+    let id = msg.id.as_deref().unwrap_or("");
+    if id.starts_with("msg_bdrk_") {
+        return Some("bedrock");
+    }
+    if id.starts_with("msg_vrtx_") {
+        return Some("vertex");
+    }
+    let claude_name = model.starts_with("claude-") && model.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '[' | ']'));
+    let req = line.request_id.as_deref().is_some_and(|r| r.starts_with("req_"));
+    Some(if claude_name && id.starts_with("msg_") && req { ANTHROPIC } else { "other" })
 }
 
 #[derive(Clone, Default)]
@@ -395,6 +546,35 @@ struct FileState {
     cx: Option<cx::CxState>,
     /// 앱이 모델을 부르려고 띄운 세션의 기록(작업 폴더가 `llm-scratch`) — 세션으로 만들지 않는다
     internal: bool,
+    /// 1회성 실행(`codex exec` — `oneshot.rs`) 판정. 기록을 처음 볼 때 한 번
+    shot: Shot,
+    /// 숨긴 1회성 기록에서 본 요청 — 둘째가 붙으면 이어 간 대화로 보고 세션으로 바꾼다(`shot_promote`)
+    shot_turns: Vec<String>,
+    /// 숨긴 1회성 기록에서 알렸거나 알리지 않기로 정한 요청
+    shot_done: Vec<String>,
+    /// 세션으로 바꿔 다시 읽을 때 다시 알리지 않을 요청(숨긴 동안 이미 알린 것)
+    quiet: Vec<String>,
+    /// Claude 기록에서 처음 본 진입점(`entrypoint`) · 그 뒤 대화형 진입점 줄이 붙었나(`claude --resume` 으로 이어 연 대화)
+    first_entry: Option<String>,
+    entry_other: bool,
+    /// 닫힌 요청의 하위 열쇠(`Agent` 호출 ID · agentId) → (띄운 요청 uuid · 순번). 다음 요청 중에 온 완료 알림을 띄운 요청에 잇는다
+    sub_home: HashMap<String, (String, usize)>,
+    /// 메모리에 없는 요청의 하위 줄 갱신 — 읽기를 마친 뒤 SQL 로(`Ingestor::apply_late_subs`)
+    late: Vec<LateSub>,
+    /// 부모가 쉬는 중에 실패한 하위(메모리의 요청) — 읽기를 마친 뒤 새 실패만 알림 대기로
+    fails: Vec<SubFail>,
+}
+
+/// 1회성 실행 판정(`FileState::shot`)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shot {
+    /// 아직 정하지 않았다
+    #[default]
+    Unknown,
+    /// 세션으로 만든다(대화형 · 확신 없음 · 설정 "세션으로")
+    No,
+    /// 1회성 — 세션을 만들지 않는다(설정 "알림만"·"무시")
+    Hidden,
 }
 
 impl FileState {
@@ -413,7 +593,36 @@ impl FileState {
             last_status: None,
             cx: codex.then(cx::CxState::default),
             internal: false,
+            shot: Shot::Unknown,
+            shot_turns: Vec::new(),
+            shot_done: Vec::new(),
+            quiet: Vec::new(),
+            first_entry: None,
+            entry_other: false,
+            sub_home: HashMap::new(),
+            late: Vec::new(),
+            fails: Vec::new(),
         }
+    }
+
+    /// 앞 실행이 남긴 `source_file` 한 줄 → 상태(`Ingestor::new`)
+    fn from_row(p: &Path, sid: Option<String>, mtime: i64, offset: i64, skipped: i64, codex: bool) -> FileState {
+        // 1회성으로 숨긴 기록 — 세션 ID 칸을 비워 두었다(Codex 는 파일 이름의 스레드 ID, Claude 는 파일 이름으로 이어 간다 · 둘째 요청이 붙으면 세션으로)
+        let hidden_shot = skipped == SHOT_HIDDEN_MARK && sid.as_deref() == Some("");
+        let sid = match (hidden_shot, codex) {
+            (true, true) => cx::thread_id_of(p).unwrap_or_default(),
+            (true, false) => stem(p),
+            _ => sid.unwrap_or_else(|| stem(p)),
+        };
+        let mut st = FileState::fresh(sid, mtime, offset.max(0) as u64, skipped == 1, codex);
+        if let Some(c) = st.cx.as_mut() {
+            // 세션 ID 를 비워 둔 Codex 파일 = 하위 에이전트 스레드(건너뛴다)
+            c.skip = st.session_id.is_empty();
+        }
+        if hidden_shot && !st.session_id.is_empty() {
+            st.shot = Shot::Hidden;
+        }
+        st
     }
 
     #[cfg(test)]
@@ -447,7 +656,12 @@ pub struct Report {
     pub lifecycle_changed: bool,
     /// 요청 태그가 새로 붙었다(훅 기록 ↔ 대화 기록이 이어짐) — 태그 목록·개수를 다시 읽게 한다
     pub tags_changed: bool,
+    /// 세션으로 만들지 않은 1회성 실행이 끝났다(설정 "알림만" — `lib.rs` 가 OS 알림으로)
+    pub oneshot: Vec<oneshot::Done>,
 }
+
+/// 만료·되살림 검사 간격(`Ingestor::tick`)
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 pub struct Ingestor {
     conn: Connection,
@@ -456,6 +670,8 @@ pub struct Ingestor {
     files: HashMap<PathBuf, FileState>,
     live: HashMap<String, Live>,
     tick_no: u64,
+    /// 만료·되살림 검사를 마지막으로 한 때 — 틱 수가 아니라 시간으로 1분마다(기록 감시가 틱을 앞당겨도 주기가 그대로)
+    swept_at: Option<std::time::Instant>,
     /// Codex 기록도 모으나(설정 `codex_enabled`, 기본 켬)
     codex_enabled: bool,
     /// Codex 를 처음 모으기 시작한 때 — 그 전에 끝난 Codex 요청은 본 것으로 친다(업데이트하자마자 안 읽음이 쏟아지지 않게)
@@ -471,6 +687,17 @@ pub struct Ingestor {
     last_clear: Option<(String, i64)>,
     /// 앱에서 보낸 말의 첫 답 전 유예(`conoti::empty_grace_ms`) — 그동안은 등록부 idle 을 끝남으로 보지 않고, 답 없는 끝남은 알리지 않는다
     empty_grace_ms: i64,
+    /// 이 수집기를 띄운 때 — 숨긴 1회성 실행은 이 뒤에 끝난 것만 알린다(다시 켜거나 다시 모을 때 같은 결과를 또 알리지 않게)
+    started_at: String,
+    /// 1회성 실행 처리(설정 `oneshot_codex` · `oneshot_claude`) — 틱마다 다시 읽는다
+    shot_mode: oneshot::Mode,
+    shot_mode_claude: oneshot::Mode,
+    /// 알림 대기 중인 하위 실패(`settle_sub_fails`)
+    sub_fails: Vec<PendingFail>,
+    /// 요청별 마지막 끝남 알림 시각(ms) — 대기 중인 하위 실패를 그 알림이 이미 담았나 가른다
+    end_alerts: HashMap<i64, i64>,
+    /// 열린 요청의 "묻고 끝났나" 판정 메모 — 틱마다 같은 응답에 정규식을 다시 돌리지 않는다(`ask_cache` 머리말)
+    ask: std::cell::RefCell<crate::ask_cache::AskCache>,
 }
 
 impl Ingestor {
@@ -479,6 +706,8 @@ impl Ingestor {
             let _ = conn.execute("DELETE FROM source_file", []);
             let _ = db::set_meta(&conn, "parser_version", PARSER_VERSION);
         }
+        // 민감 답 메아리 가림 규칙(질문 번호만) — 다시 읽는 요청에도 같은 가림을 다시 적용한다
+        crate::prompt::load_echo_rules(&conn);
         let installed_at = db::get_meta(&conn, "installed_at").unwrap_or_else(time::now_iso);
         clean_stale_spool();
         let backfill_days = db::setting_i64(&conn, "backfill_days", 7);
@@ -511,12 +740,7 @@ impl Ingestor {
                     if codex && !codex_enabled {
                         continue;
                     }
-                    let sid = sid.unwrap_or_else(|| stem(&p));
-                    let mut st = FileState::fresh(sid, mtime, offset.max(0) as u64, skipped != 0, codex);
-                    if let Some(c) = st.cx.as_mut() {
-                        // 세션 ID 를 비워 둔 Codex 파일 = 하위 에이전트 스레드(건너뛴다)
-                        c.skip = st.session_id.is_empty();
-                    }
+                    let st = FileState::from_row(&p, sid, mtime, offset, skipped, codex);
                     files.insert(p, st);
                     let _ = size;
                 }
@@ -525,13 +749,17 @@ impl Ingestor {
         // 앞 실행이 남긴 Codex 세션의 "실행 중" 표시는 지운다 — 이번 실행이 잠금 파일로 다시 정한다
         let _ = conn.execute("UPDATE session SET live_status = NULL WHERE agent = 'codex' AND live_status IS NOT NULL", []);
         let empty_grace_ms = crate::conoti::empty_grace_ms(&conn);
+        let live = live_from_db(&conn);
+        let shot_mode = oneshot::codex_mode(&conn);
+        let shot_mode_claude = oneshot::claude_mode(&conn);
         Ingestor {
             conn,
             installed_at,
             backfill_days,
             files,
-            live: HashMap::new(),
+            live,
             tick_no: 0,
+            swept_at: None,
             codex_enabled,
             codex_since,
             codex_names: HashMap::new(),
@@ -540,12 +768,20 @@ impl Ingestor {
             codex_written: HashMap::new(),
             last_clear: None,
             empty_grace_ms,
+            started_at: time::now_iso(),
+            shot_mode,
+            shot_mode_claude,
+            sub_fails: Vec::new(),
+            end_alerts: HashMap::new(),
+            ask: Default::default(),
         }
     }
 
     pub fn tick(&mut self) -> Report {
         self.tick_no += 1;
         let mut rep = Report::default();
+        self.shot_mode = oneshot::codex_mode(&self.conn);
+        self.shot_mode_claude = oneshot::claude_mode(&self.conn);
         self.drain_spool(&mut rep);
         self.refresh_registry(&mut rep);
         self.refresh_codex_live();
@@ -554,8 +790,10 @@ impl Ingestor {
         self.refresh_codex(&mut rep);
         self.recheck_open(&mut rep);
         self.notify_deferred(&mut rep);
+        self.settle_sub_fails(&mut rep, chrono::Utc::now().timestamp_millis());
         // 만료·되살림 검사 — 1분에 한 번(첫 틱 포함)
-        if self.tick_no % 40 == 1 {
+        if self.swept_at.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
+            self.swept_at = Some(std::time::Instant::now());
             crate::tags::sweep_hints(&self.conn, chrono::Utc::now().timestamp_millis());
             let r = crate::lifecycle::sweep(&self.conn, chrono::Utc::now().timestamp_millis());
             if !r.revived.is_empty() || !r.purged.is_empty() {
@@ -578,13 +816,14 @@ impl Ingestor {
                 "SELECT id, session_id, status, COALESCE(prompt_text, '') FROM turn
                   WHERE notified = 0 AND hidden = 0 AND read_at IS NULL AND status IN ('done', 'stopped')
                     AND api_calls = 0 AND TRIM(COALESCE(response_text, '')) = ''
-                    AND (origin IN ('inbox', 'sched') OR prompt_text LIKE ?3)
+                    AND (origin IN ('inbox', 'sched', 'image', 'task') OR prompt_text LIKE ?3 OR prompt_text LIKE ?4)
                     AND prompt_at <= ?1 AND prompt_at >= ?2
                   LIMIT 20",
             ) else {
                 return;
             };
-            let Ok(rows) = st.query_map(params![due, recent, format!("{}%", crate::conoti::REPLY_HEADER)], |r| {
+            let [like_new, like_old] = crate::conoti::reply_like();
+            let Ok(rows) = st.query_map(params![due, recent, like_new, like_old], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             }) else {
                 return;
@@ -656,7 +895,13 @@ impl Ingestor {
         );
         let _ = db::set_meta(&self.conn, "hook_last_at", &at);
         let Some(sid) = sid else { return };
-        self.ensure_session(&sid, v.get("transcript_path").and_then(Value::as_str));
+        // `claude -p` 1회성 요청(`oneshot.rs`) — 세션 행은 대화 기록의 판정에 맡긴다(훅이 먼저 오므로 여기서 만들면 늘 세션이 된다).
+        // 비우기·이어 열기·압축으로 시작한 세션과 진입점을 남기지 않은 옛 훅은 예전처럼 바로 만든다
+        let fresh = event != "SessionStart" || detail.get("source").and_then(Value::as_str) == Some("startup");
+        let defer = self.shot_defer(&sid, v.get("entrypoint").and_then(Value::as_str), fresh);
+        if !defer {
+            self.ensure_session(&sid, v.get("transcript_path").and_then(Value::as_str));
+        }
         let live = self.live.entry(sid.clone()).or_default();
         match event.as_str() {
             "Stop" => live.stop_hook_at = Some(at.clone()),
@@ -701,7 +946,18 @@ impl Ingestor {
             }
             _ => {}
         }
-        rep.changed.insert(sid);
+        if !defer {
+            rep.changed.insert(sid);
+        }
+    }
+
+    /// 이 세션의 행을 훅·등록부가 만들지 않고 대화 기록의 1회성 판정에 맡기나 — 이미 숨긴 기록이거나,
+    /// 설정이 "세션으로"가 아니고 진입점이 `claude -p`(sdk-cli)이며 새로 시작한 세션(`fresh`)인데 아직 행이 없을 때
+    fn shot_defer(&self, sid: &str, entry: Option<&str>, fresh: bool) -> bool {
+        if self.files.values().any(|st| st.shot == Shot::Hidden && st.session_id == sid) {
+            return true;
+        }
+        fresh && self.shot_mode_claude != oneshot::Mode::Session && oneshot::claude_print(entry) && !self.session_exists(sid)
     }
 
     fn ensure_session(&self, sid: &str, transcript: Option<&str>) {
@@ -715,7 +971,8 @@ impl Ingestor {
     // ── 살아 있는 세션 등록부 ────────────────────────────────────────────────
 
     fn refresh_registry(&mut self, rep: &mut Report) {
-        let mut seen: HashMap<String, (i64, Option<String>, Option<String>)> = HashMap::new();
+        // 세션 → (pid, 상태, 사용자가 붙인 이름, 진입점)
+        let mut seen: HashMap<String, (i64, Option<String>, Option<String>, Option<String>)> = HashMap::new();
         if let Ok(rd) = std::fs::read_dir(paths::registry_dir()) {
             for e in rd.flatten() {
                 let p = e.path();
@@ -733,6 +990,10 @@ impl Ingestor {
                 if !pid_alive(pid) {
                     continue;
                 }
+                // 남은 등록부 파일의 PID 를 다른 프로세스가 다시 쓰면 살아 있는 것으로 보인다 — 시작 시각을 대조할 수 있으면(macOS) 다를 때 건너뛴다
+                if crate::live::start_matches(v.get("procStart").and_then(Value::as_str), crate::live::proc_start_utc(pid).as_deref()) == Some(false) {
+                    continue;
+                }
                 let name = if v.get("nameSource").and_then(Value::as_str) == Some("user") {
                     v.get("name").and_then(Value::as_str).map(str::to_string)
                 } else {
@@ -743,7 +1004,8 @@ impl Ingestor {
                     continue;
                 }
                 let status = crate::deliver::input_status(v.get("status").and_then(Value::as_str).map(str::to_string));
-                seen.insert(sid.to_string(), (pid, status, name));
+                let entry = v.get("entrypoint").and_then(Value::as_str).map(str::to_string);
+                seen.insert(sid.to_string(), (pid, status, name, entry));
             }
         }
         let known: Vec<String> = self.live.keys().cloned().collect();
@@ -751,9 +1013,9 @@ impl Ingestor {
         all.extend(seen.keys().cloned());
         for sid in all {
             let entry = self.live.entry(sid.clone()).or_default();
-            let (alive, pid, status, name) = match seen.get(&sid) {
-                Some((pid, st, nm)) => (true, Some(*pid), st.clone(), nm.clone()),
-                None => (false, None, None, None),
+            let (alive, pid, status, name, entry_point) = match seen.get(&sid) {
+                Some((pid, st, nm, ep)) => (true, Some(*pid), st.clone(), nm.clone(), ep.clone()),
+                None => (false, None, None, None, None),
             };
             let changed = entry.alive != alive || entry.status != status || entry.name != name || entry.pid != pid;
             if !changed {
@@ -763,14 +1025,18 @@ impl Ingestor {
             entry.status = status.clone();
             entry.pid = pid;
             entry.name = name.clone();
-            if alive {
+            // `claude -p` 1회성 요청은 행을 만들지 않고 대화 기록의 판정에 맡긴다(`shot_defer`) — 살아 있음은 메모리 지도에만
+            let defer = self.shot_defer(&sid, entry_point.as_deref(), true);
+            if alive && !defer {
                 self.ensure_session_quiet(&sid);
             }
             let _ = self.conn.execute(
                 "UPDATE session SET live_status = ?2, live_pid = ?3, live_name = COALESCE(?4, live_name) WHERE id = ?1",
                 params![sid, status, pid, name],
             );
-            rep.changed.insert(sid);
+            if !defer {
+                rep.changed.insert(sid);
+            }
         }
     }
 
@@ -966,6 +1232,9 @@ impl Ingestor {
 
     fn process_file(&mut self, path: &Path, size: u64, mtime: i64, rep: &mut Report) -> Option<String> {
         let mut st = self.files.remove(path)?;
+        // 앞 읽기에서 못 쓴 하위 줄 갱신은 버린다(이번 읽기에서 다시 모인 것만 쓴다 — 숨긴 1회성 기록에서 쌓이지 않게)
+        st.late.clear();
+        st.fails.clear();
         if !st.primed {
             st.read_pos = st.offset;
             st.open = None;
@@ -982,6 +1251,8 @@ impl Ingestor {
         let mut closed: Vec<TurnAcc> = Vec::new();
         let mut patch = SessionPatch::default();
         let codex = st.cx.is_some();
+        // 이번 읽기가 기록 첫 줄부터인가(1회성 판정 — 앞부분을 못 본 기록은 세션으로)
+        let read_from = st.read_pos;
         let result = read_lines(path, st.read_pos, |line_start, raw| {
             if codex {
                 cx::feed(&mut st, line_start, raw, &mut closed, &mut patch);
@@ -1001,6 +1272,14 @@ impl Ingestor {
         if patch.cwd.as_deref().is_some_and(paths::is_internal_cwd) {
             st.internal = true;
         }
+        // 작업 위임 결과 알림의 기록 대조(`codex_bind`) — 이번에 읽은 줄에서 본 이 앱의 delegate_task 호출·결과 알림 말을 넘긴다.
+        // 하위 에이전트·앱 내부 실행 스레드는 넘기지 않는다(묶지 않음 — 그 요청은 예전처럼 도구 응답·상태 조회·파일로)
+        if let Some(c) = st.cx.as_mut() {
+            let (calls, seen) = (std::mem::take(&mut c.calls), std::mem::take(&mut c.seen));
+            if !st.internal && !c.skip && !st.session_id.is_empty() && (!calls.is_empty() || !seen.is_empty()) {
+                crate::codex_bind::after_read(path, &st.session_id, &calls, &seen);
+            }
+        }
         if st.internal || st.cx.as_ref().is_some_and(|c| c.skip) {
             // Codex 하위 에이전트 스레드(또는 앱이 모델을 부르려고 띄운 세션 — llm.rs) — 위치만 기억하고 세션으로 만들지 않는다(세션 ID 를 비워 표시)
             st.session_id.clear();
@@ -1014,6 +1293,35 @@ impl Ingestor {
                      offset = excluded.offset, skipped = excluded.skipped",
                 params![path.to_string_lossy(), size as i64, mtime, st.offset as i64, st.skipped as i64],
             );
+            self.files.insert(path.to_path_buf(), st);
+            return None;
+        }
+
+        // 1회성 실행(`codex exec`·`claude -p` — `oneshot.rs`): 처음 볼 때 한 번 판정한다. 설정이 "세션으로"가 아니면 세션을 만들지 않는다
+        if st.shot == Shot::Unknown {
+            match self.shot_verdict(path, &st, &closed, read_from > 0) {
+                oneshot::Verdict::Session => st.shot = Shot::No,
+                oneshot::Verdict::OneShot => st.shot = if self.shot_mode_for(codex) == oneshot::Mode::Session { Shot::No } else { Shot::Hidden },
+                oneshot::Verdict::Wait => {
+                    // 아직 첫 요청 글이 없다 — 아무것도 쓰지 않고, 파일이 늘면 처음부터 다시 읽는다(이번에 닫힌 요청도 잃지 않게)
+                    shot_reset(&mut st);
+                    self.files.insert(path.to_path_buf(), st);
+                    return None;
+                }
+            }
+        }
+        if st.shot == Shot::Hidden {
+            if !shot_promote(&mut st, &closed) {
+                self.shot_alerts(&mut st, &closed, rep);
+                let _ = self.conn.execute(
+                    "INSERT INTO source_file (path, session_id, size, mtime_ms, offset, skipped)
+                     VALUES (?1, '', ?2, ?3, ?4, ?5)
+                     ON CONFLICT(path) DO UPDATE SET session_id = '', size = excluded.size, mtime_ms = excluded.mtime_ms,
+                         offset = excluded.offset, skipped = excluded.skipped",
+                    params![path.to_string_lossy(), size as i64, mtime, st.offset as i64, SHOT_HIDDEN_MARK],
+                );
+            }
+            // 둘째 요청이 붙었으면(이어 간 대화) 다음 훑기에서 처음부터 다시 읽어 세션으로 만든다
             self.files.insert(path.to_path_buf(), st);
             return None;
         }
@@ -1035,13 +1343,22 @@ impl Ingestor {
         if !empty {
             self.upsert_session(&sid, path, &patch, codex);
         }
+        // 부모가 쉬는 중에 실패한 하위 — 저장하기 전에 DB 의 앞 상태와 대조해 새 실패만(다시 읽기·앱 재시작으로 같은 줄을 또 읽어도 다시 알리지 않게)
+        let fails: Vec<SubFail> = std::mem::take(&mut st.fails)
+            .into_iter()
+            .filter(|f| !st.quiet.contains(&f.uuid) && !self.sub_saved_failed(&sid, &f.uuid, f.seq))
+            .collect();
         for acc in closed.iter_mut() {
+            let before = rep.finished.len();
             self.flush_turn(&sid, acc, rep);
+            quiet_tail(rep, before, &st.quiet, &acc.uuid);
         }
         let mut last = None;
         if let Some(acc) = st.open.as_mut() {
             if acc.dirty {
+                let before = rep.finished.len();
                 last = self.flush_turn(&sid, acc, rep);
+                quiet_tail(rep, before, &st.quiet, &acc.uuid);
             }
         }
         // 아직 답을 못 받은 "작업 중에 보낸 말"도 바로 보이게 — 상태·답은 앞 요청을 따라간다
@@ -1049,6 +1366,24 @@ impl Ingestor {
         for acc in st.side.iter_mut() {
             if acc.dirty {
                 self.flush_turn(&sid, acc, rep);
+            }
+        }
+        // 다음 요청 중에 온 하위 완료 알림 — 이미 저장한 띄운 요청의 하위 줄을 끝낸다
+        // 새로 실패한 하위(요청 id · 순번 · 실패 시각) — 쓰기를 마친 뒤 알림 대기로
+        let mut failed: Vec<(i64, i64, Option<String>)> = Vec::new();
+        if !st.late.is_empty() {
+            let late = std::mem::take(&mut st.late);
+            self.apply_late_subs(&sid, late, &mut failed);
+        }
+        for f in fails {
+            let turn_id: Option<i64> = self
+                .conn
+                .query_row("SELECT id FROM turn WHERE session_id = ?1 AND prompt_uuid = ?2", params![sid, f.uuid], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten();
+            if let Some(turn_id) = turn_id {
+                failed.push((turn_id, f.seq as i64, f.at));
             }
         }
         if last.is_some() {
@@ -1061,11 +1396,161 @@ impl Ingestor {
                  mtime_ms = excluded.mtime_ms, offset = excluded.offset, skipped = excluded.skipped",
             params![path.to_string_lossy(), sid, size as i64, mtime, st.offset as i64, st.skipped as i64],
         );
-        if let Some(tx) = tx {
-            let _ = tx.commit();
-        }
+        // 트랜잭션을 통째로 넘겨 끝낸다(아래 알림 대기는 수집기를 고쳐 쓴다 — 연결 빌림이 남지 않게)
+        let _ = tx.map(|tx| tx.commit());
+        self.queue_sub_fails(&sid, failed);
         self.files.insert(path.to_path_buf(), st);
         Some(sid)
+    }
+
+    /// 메모리에 없는(이미 저장한) 요청의 하위 줄을 알림으로 끝낸다 — 띄운 요청 uuid·순번을 알면 그것으로, 모르면(앱 재시작 뒤)
+    /// 열쇠(agentId · 띄운 호출 ID)로 찾는다. 못 찾으면 버린다(그 요청을 읽지 않았거나 지웠다). 고친 줄 수
+    /// 이번에 실패로 바뀐 하위는 `failed` 에 더한다(요청 id · 순번 · 실패 시각 — `queue_sub_fails`)
+    fn apply_late_subs(&self, sid: &str, late: Vec<LateSub>, failed: &mut Vec<(i64, i64, Option<String>)>) -> usize {
+        let mut changed = 0;
+        for l in late {
+            let target: Option<(i64, i64)> = match &l.home {
+                Some((uuid, i)) => self
+                    .conn
+                    .query_row("SELECT id FROM turn WHERE session_id = ?1 AND prompt_uuid = ?2", params![sid, uuid], |r| r.get::<_, i64>(0))
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .map(|id| (id, *i as i64)),
+                None => self
+                    .conn
+                    .query_row(
+                        "SELECT ts.turn_id, ts.seq FROM turn_subagent ts JOIN turn t ON t.id = ts.turn_id
+                          WHERE t.session_id = ?1 AND ((?2 IS NOT NULL AND ts.agent_key = ?2) OR (?3 IS NOT NULL AND ts.tool_use_id = ?3))
+                          ORDER BY ts.turn_id DESC LIMIT 1",
+                        params![sid, l.task_id, l.tool_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten(),
+            };
+            let Some((turn_id, seq)) = target else { continue };
+            let (started, was): (Option<String>, Option<String>) = self
+                .conn
+                .query_row("SELECT started_at, status FROM turn_subagent WHERE turn_id = ?1 AND seq = ?2", params![turn_id, seq], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let dur = match (&started, &l.at) {
+                (Some(a), Some(b)) => time::diff_ms(a, b),
+                _ => None,
+            };
+            let result = text::safe(text::first_line(&l.note.summary), 200);
+            let key = l.task_id.filter(|k| crate::subagent::looks_like_agent_id(k));
+            changed += self
+                .conn
+                .execute(
+                    "UPDATE turn_subagent SET status = ?3, ended_at = COALESCE(ended_at, ?4), duration_ms = COALESCE(duration_ms, ?5),
+                         tokens = COALESCE(?6, tokens), result = COALESCE(NULLIF(TRIM(?7), ''), result), agent_key = COALESCE(agent_key, ?8)
+                      WHERE turn_id = ?1 AND seq = ?2",
+                    params![turn_id, seq, crate::subagent::status_of_note(l.note.status.as_deref()), l.at, dur, l.note.tokens, result, key],
+                )
+                .unwrap_or(0);
+            // 이미 저장한(다음 요청으로 넘어간) 요청의 하위가 지금 실패했다 — 부모는 이미 쉬었으니 바로 알릴 거리(앞 상태가 실패면 다시 읽은 것)
+            if crate::subagent::status_of_note(l.note.status.as_deref()) == "failed" && was.as_deref() != Some("failed") {
+                failed.push((turn_id, seq, l.at.clone()));
+            }
+        }
+        changed
+    }
+
+    /// 저장된 하위 줄이 이미 실패인가(띄운 요청 uuid · 순번) — 없으면 false
+    fn sub_saved_failed(&self, sid: &str, uuid: &str, seq: usize) -> bool {
+        self.conn
+            .query_row(
+                "SELECT ts.status = 'failed' FROM turn_subagent ts JOIN turn t ON t.id = ts.turn_id
+                  WHERE t.session_id = ?1 AND t.prompt_uuid = ?2 AND ts.seq = ?3",
+                params![sid, uuid, seq as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    /// 새로 실패한 하위를 알림 대기에 넣는다 — 실패 시각이 알림 창(10분) 안이고 설치 뒤일 때만(앱이 꺼져 있던 동안의 옛 실패를 쏟아내지 않게)
+    fn queue_sub_fails(&mut self, sid: &str, failed: Vec<(i64, i64, Option<String>)>) {
+        let now = chrono::Utc::now().timestamp_millis();
+        for (turn_id, seq, at) in failed {
+            let fresh = at
+                .as_deref()
+                .is_some_and(|a| a >= self.installed_at.as_str() && time::age_ms(a).is_some_and(|ms| ms < NOTIFY_WINDOW_MS));
+            if fresh && !self.sub_fails.iter().any(|p| p.turn_id == turn_id && p.seq == seq) {
+                self.sub_fails.push(PendingFail { turn_id, seq, session_id: sid.to_string(), seen_ms: now });
+            }
+        }
+    }
+
+    /// 하위 실패 알림(설계 갈림길 2 — 끝남은 요청당 한 번, 부모가 끝난 뒤 실패는 바로). 하위 실패 알림 줄은 부모 요청을 다시 '작업 중'으로
+    /// 되돌려 끝남 알림이 부모의 후속 정리 뒤로 밀린다 — 그래서 실패는 그와 따로 짧은 유예 뒤 한 번 알린다(같은 요청의 여러 실패는 하나로).
+    /// 유예 안에 그 요청의 끝남 알림이 나가면 그 본문("하위 N개 끝남(실패 k) — …")이 담으므로 따로 알리지 않는다
+    fn settle_sub_fails(&mut self, rep: &mut Report, now: i64) {
+        for f in &rep.finished {
+            if FINISHED.contains(&f.status.as_str()) {
+                self.end_alerts.insert(f.turn_id, now);
+            }
+        }
+        self.end_alerts.retain(|_, at| now - *at < NOTIFY_WINDOW_MS);
+        if self.sub_fails.is_empty() {
+            return;
+        }
+        let pending: Vec<PendingFail> = std::mem::take(&mut self.sub_fails)
+            .into_iter()
+            .filter(|p| !self.end_alerts.get(&p.turn_id).is_some_and(|&e| e >= p.seen_ms))
+            .collect();
+        let (due, keep): (Vec<PendingFail>, Vec<PendingFail>) = pending.into_iter().partition(|p| now - p.seen_ms >= SUB_FAIL_DEBOUNCE_MS);
+        self.sub_fails = keep;
+        let mut turns: Vec<(i64, String)> = due.iter().map(|p| (p.turn_id, p.session_id.clone())).collect();
+        turns.sort();
+        turns.dedup();
+        for (turn_id, sid) in turns {
+            let visible: bool = self
+                .conn
+                .query_row("SELECT hidden = 0 FROM turn WHERE id = ?1", params![turn_id], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+            if !visible {
+                continue;
+            }
+            let rows: Vec<(String, String, Option<String>)> = due
+                .iter()
+                .filter(|p| p.turn_id == turn_id)
+                .filter_map(|p| {
+                    self.conn
+                        .query_row(
+                            "SELECT COALESCE(description, ''), COALESCE(agent_type, ''), result FROM turn_subagent
+                              WHERE turn_id = ?1 AND seq = ?2 AND status = 'failed'",
+                            params![turn_id, p.seq],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                })
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            rep.finished.push(Finished {
+                turn_id,
+                session_id: sid,
+                status: crate::subagent::SUB_FAILED.into(),
+                needs_input: false,
+                text: crate::subagent::fail_text(&rows),
+            });
+        }
     }
 
     /// 파일은 그대로인데 바깥 신호(프로세스 종료·권한 대기·Stop 훅)로 상태가 바뀌는 요청
@@ -1078,6 +1563,12 @@ impl Ingestor {
             .collect();
         for k in keys {
             let Some(mut st) = self.files.remove(&k) else { continue };
+            if st.shot == Shot::Hidden {
+                // 숨긴 1회성 기록 — DB 에 쓰지 않는다(프로세스가 사라져 멈춘 것도 알림 후보로만)
+                self.shot_alerts(&mut st, &[], rep);
+                self.files.insert(k, st);
+                continue;
+            }
             let sid = st.session_id.clone();
             if let Some(acc) = st.open.as_mut() {
                 let now = self.status_of(&sid, acc);
@@ -1105,6 +1596,69 @@ impl Ingestor {
         }
     }
 
+    /// 기록을 처음 볼 때의 1회성 판정 재료 — 세션 행 · 앞부분을 읽었나 · 비대화형인가(Codex 첫 줄 · Claude 첫 진입점) ·
+    /// 첫 요청이 세션으로 둘 까닭이 있나(앱에서 보낸 말 · 명령 — `/clear` 로 새로 생긴 세션은 첫 줄이 `/clear` 메아리)
+    fn shot_verdict(&self, path: &Path, st: &FileState, closed: &[TurnAcc], partial: bool) -> oneshot::Verdict {
+        let exists = self.session_exists(&st.session_id);
+        let batch = if st.cx.is_some() {
+            codex_meta(path).map(|m| oneshot::codex_exec(&m))
+        } else {
+            st.first_entry.as_deref().map(|e| oneshot::claude_print(Some(e)))
+        };
+        let first = closed
+            .iter()
+            .chain(st.open.iter())
+            .chain(st.side.iter())
+            .find(|a| !a.prompt_text.trim().is_empty() || a.slash.is_some())
+            .map(|a| a.from_app() || a.slash.is_some());
+        oneshot::verdict(exists, partial, batch, first)
+    }
+
+    fn shot_mode_for(&self, codex: bool) -> oneshot::Mode {
+        if codex { self.shot_mode } else { self.shot_mode_claude }
+    }
+
+    /// 숨긴 1회성 기록의 끝난 요청 → 알림(설정 "알림만"일 때만). 요청마다 한 번 · 이 수집기가 뜬 뒤에 끝났고 최근인 것만 ·
+    /// 일도 답도 없이 끝난 요청(목록에서도 숨기는 꼴)은 알리지 않는다
+    fn shot_alerts(&self, st: &mut FileState, closed: &[TurnAcc], rep: &mut Report) {
+        let sid = st.session_id.clone();
+        let codex = st.cx.is_some();
+        for acc in closed.iter().chain(st.open.iter()) {
+            if acc.side || st.shot_done.contains(&acc.uuid) {
+                continue;
+            }
+            let (status, needs_input) = self.status_of(&sid, acc);
+            if !FINISHED.contains(&status.as_str()) {
+                continue;
+            }
+            st.shot_done.push(acc.uuid.clone());
+            let ended = [acc.stopped_at.as_deref(), acc.interrupted_at.as_deref(), acc.last_activity_at.as_deref()]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(acc.prompt_at.as_str())
+                .to_string();
+            let fresh = ended.as_str() >= self.started_at.as_str() && time::age_ms(&ended).is_some_and(|a| a < NOTIFY_WINDOW_MS);
+            if self.shot_mode_for(codex) != oneshot::Mode::Notify || !fresh || acc.no_answer() {
+                continue;
+            }
+            let ask = if needs_input { acc.response.as_deref().and_then(text::ask_line) } else { None };
+            let text = ask.unwrap_or_else(|| {
+                let line = crate::digest::summary_line(acc.response.as_deref(), acc.summary.as_deref(), None)
+                    .unwrap_or_else(|| text::first_line(&acc.prompt_text).to_string());
+                text::clip(&line, 140)
+            });
+            rep.oneshot.push(oneshot::Done {
+                agent: if codex { "Codex" } else { "Claude Code" },
+                folder: oneshot::folder_name(acc.cwd.as_deref()),
+                status,
+                needs_input,
+                text,
+                duration_ms: time::diff_ms(&acc.prompt_at, &ended).unwrap_or(0),
+            });
+        }
+    }
+
     fn session_exists(&self, sid: &str) -> bool {
         self.conn
             .query_row("SELECT EXISTS(SELECT 1 FROM session WHERE id = ?1)", params![sid], |r| r.get(0))
@@ -1120,10 +1674,12 @@ impl Ingestor {
         }
         let _ = self.conn.execute(
             "INSERT INTO session (id, transcript_path, project_dir, title, agent_name, git_branch, cc_version, model,
-                                  first_at, last_at, cost_usd, lines_added, lines_removed, agent)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                                  first_at, last_at, cost_usd, lines_added, lines_removed, agent, provider)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(id) DO UPDATE SET
                 agent         = COALESCE(excluded.agent, session.agent),
+                provider      = CASE WHEN excluded.agent IS NULL AND session.provider IS NOT NULL AND session.provider <> 'anthropic'
+                                     THEN session.provider ELSE COALESCE(excluded.provider, session.provider) END,
                 transcript_path = excluded.transcript_path,
                 project_dir   = COALESCE(session.project_dir, excluded.project_dir),
                 title         = COALESCE(excluded.title, session.title),
@@ -1152,7 +1708,8 @@ impl Ingestor {
                 p.cost_usd,
                 p.lines_added,
                 p.lines_removed,
-                codex.then_some(crate::codex::AGENT)
+                codex.then_some(crate::codex::AGENT),
+                p.provider
             ],
         );
     }
@@ -1183,7 +1740,7 @@ impl Ingestor {
                 .unwrap_or(true);
             if !alive && quiet { "stopped" } else { "running" }
         };
-        let needs_input = status == "done" && acc.response.as_deref().map(text::asks_user).unwrap_or(false);
+        let needs_input = status == "done" && self.asks(sid, acc);
         (status.to_string(), needs_input)
     }
 
@@ -1207,6 +1764,11 @@ impl Ingestor {
         any
     }
 
+    /// 응답이 사용자에게 묻고 끝났나(`text::asks_user`) — 같은 요청의 같은 응답이면 메모에서(`ask_cache`)
+    fn asks(&self, sid: &str, acc: &TurnAcc) -> bool {
+        acc.response.as_deref().is_some_and(|r| self.ask.borrow_mut().asks_user(sid, &acc.uuid, r))
+    }
+
     /// (status, needs_input)
     fn status_of(&self, sid: &str, acc: &TurnAcc) -> (String, bool) {
         if acc.codex {
@@ -1219,13 +1781,13 @@ impl Ingestor {
             if let Some(f) = acc.follow.as_deref() {
                 // 앞 요청을 따라간다 — 끝나면(백그라운드 대기 포함) 끝, 아니면 작업 중
                 let done = FINISHED.contains(&f) || f == "background";
-                let needs = done && acc.response.as_deref().map(text::asks_user).unwrap_or(false);
+                let needs = done && self.asks(sid, acc);
                 return (if done { "done" } else { "running" }.into(), needs);
             }
         }
         if acc.side && acc.closed {
             // 작업 중에 보낸 말은 답 글이 없어도 "멈춤"이 아니다 — 앞 요청 안에서 이어졌다
-            return ("done".into(), acc.response.as_deref().map(text::asks_user).unwrap_or(false));
+            return ("done".into(), self.asks(sid, acc));
         }
         if acc.closed {
             status = if acc.interrupted_last() {
@@ -1283,7 +1845,7 @@ impl Ingestor {
                 }
             }
         }
-        let needs_input = status == "done" && acc.response.as_deref().map(text::asks_user).unwrap_or(false);
+        let needs_input = status == "done" && self.asks(sid, acc);
         (status.to_string(), needs_input)
     }
 
@@ -1305,6 +1867,27 @@ impl Ingestor {
 
     /// 요청 하나를 DB 에 쓴다. 반환: 이번에 계산된 (status, needs_input)
     fn flush_turn(&self, sid: &str, acc: &mut TurnAcc, rep: &mut Report) -> Option<(String, bool)> {
+        // 같은 답 요청에서 확인된 민감 메아리만 가린다. 모든 파생 저장·알림은 이 뒤의 누적값에서 만든다.
+        // 값은 이 요청의 보낸 말(대화 기록 줄)에서 읽은 것 — 다시 읽을 때마다 같은 가림이 다시 적용된다(앱 재시작·PARSER_VERSION 재읽기)
+        let redact = match (&acc.echo_src, acc.from_app()) {
+            (Some(src), true) => src.redactor(sid),
+            _ => crate::prompt::EchoRedactor::default(),
+        };
+        let mut response_changed = false;
+        if let Some(t) = &mut acc.response { response_changed = redact.apply(t); }
+        for t in [&mut acc.summary, &mut acc.understanding, &mut acc.pending_ask].into_iter().flatten() { redact.apply(t); }
+        for p in &mut acc.plan { redact.apply(&mut p.text); }
+        for s in &mut acc.steps {
+            if redact.apply(&mut s.text) { acc.steps_saved = 0; }
+            if let Some(name) = &mut s.name { if redact.apply(name) { acc.steps_saved = 0; } }
+        }
+        for sub in &mut acc.subs {
+            redact.apply(&mut sub.description);
+            if let Some(r) = &mut sub.result { redact.apply(r); }
+        }
+        // 경로에서 만들어지는 태그·표시 값에도 같은 가림을 적용한다.
+        acc.files = std::mem::take(&mut acc.files).into_iter().map(|(mut p, n)| { redact.apply(&mut p); (p, n) }).collect();
+        acc.touched = std::mem::take(&mut acc.touched).into_iter().map(|mut p| { redact.apply(&mut p); p }).collect();
         let (status, needs_input) = self.status_of(sid, acc);
         // 기록에서 지운 요청 — 원본을 다시 읽어도, 이어서 실행한 복사본 세션에 같은 요청이 있어도 쓰지 않는다.
         // 지운 뒤에 새 활동(백그라운드 작업 완료 등)이 붙었으면 다시 받는다. 상태는 돌려준다 — None 이면
@@ -1329,11 +1912,14 @@ impl Ingestor {
         let ttfr = acc.first_reply_at.as_deref().and_then(|f| time::diff_ms(&acc.prompt_at, f));
         // 앱(입력창·예약·폰 답)에서 보낸 말은 답 없이 끝나도 숨기지 않는다 — 숨기면 보낸 말이 화면에서 사라진다(사용자가 "응답 없이 끝남"을 봐야 한다)
         let from_app = acc.from_app();
+        // 모델을 부르지 않는 설정 명령(`/model 이름`·`/effort 값` — 세션 설정의 바로 넣기 `session_live` 가 치는 것)은 도는 동안에도 숨긴다.
+        // 로컬 명령은 Stop 훅이 없어 등록부 idle 5초 규칙으로 끝나므로, 인자 글이 있으면 그동안 목록에 "진행 중"이 떴다 사라졌다
+        let local_setting = acc.slash.as_deref().is_some_and(|s| LOCAL_SETTING_CMDS.contains(&s));
         let hidden = !acc.side
             && !from_app
             && acc.api_calls() == 0
             && acc.response.is_none()
-            && (finished || (acc.slash.is_some() && acc.prompt_text.is_empty()));
+            && (finished || (acc.slash.is_some() && (acc.prompt_text.is_empty() || local_setting)));
         let plan_json = if acc.plan.is_empty() {
             None
         } else {
@@ -1469,6 +2055,10 @@ impl Ingestor {
         if !acc.codex && crate::tags::attach_for_turn(&self.conn, sid, turn_id, &acc.prompt_text, &acc.prompt_at) {
             rep.tags_changed = true;
         }
+        if response_changed {
+            // 원문 지문이 맞더라도 과거 모델 요약에 값이 남아 있을 수 있으므로 지운다.
+            let _ = self.conn.execute("UPDATE turn SET digest = NULL WHERE id = ?1", params![turn_id]);
+        }
         // 폴더 규칙(0.10.1): 이 요청이 실제로 다룬 경로(위에서 저장한 turn_touch)가 경로 규칙에 들 때만 — 다룬 경로는 작업 중에 늘어나므로 쓸 때마다 본다
         if !acc.codex && !acc.touched.is_empty() && crate::tags::attach_folder(&self.conn, turn_id) {
             rep.tags_changed = true;
@@ -1480,11 +2070,15 @@ impl Ingestor {
                 _ => None,
             };
             let _ = self.conn.execute(
-                "INSERT INTO turn_subagent (turn_id, seq, agent_type, description, background, started_at, ended_at, duration_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![turn_id, i as i64, s.agent_type, s.description, s.background as i64, s.started_at, s.ended_at, dur],
+                "INSERT INTO turn_subagent (turn_id, seq, agent_type, description, background, started_at, ended_at, duration_ms,
+                     agent_key, tool_use_id, status, tokens, result)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![turn_id, i as i64, s.agent_type, s.description, s.background as i64, s.started_at, s.ended_at, dur,
+                    s.key, Some(s.tool_id.as_str()).filter(|t| !t.is_empty()), s.status, s.tokens, s.result],
             );
         }
+        // 하위 완료 뒤 부모가 자동으로 이어 쓴 횟수 — TURN_COLUMNS 밖 가산 열이라 따로 쓴다
+        let _ = self.conn.execute("UPDATE turn SET followups = ?2 WHERE id = ?1 AND followups != ?2", params![turn_id, acc.followups]);
         // 작업 과정은 append-only — 이번 실행에서 처음 쓰는 요청이면 비우고 전부, 아니면 새 것만
         if acc.steps_saved == 0 {
             let _ = self.conn.execute("DELETE FROM turn_step WHERE turn_id = ?1", params![turn_id]);
@@ -1520,11 +2114,21 @@ impl Ingestor {
 
         // 알림 후보: 방금 끝났거나(✅) 사용자를 기다리게 됐다(❓·권한)
         let was = old.as_ref().map(|(_, s, _, _)| s.as_str()).unwrap_or("");
-        let already = old.as_ref().map(|(_, _, n, _)| *n != 0).unwrap_or(false) || backfilled;
+        // 하위 완료로 다시 돈 요청(알림을 이미 냈다)이 승인을 기다리면 그것은 새로 답이 필요한 일이다 — 이미 알렸어도 알린다
+        let already = (old.as_ref().map(|(_, _, n, _)| *n != 0).unwrap_or(false) && !(status == "waiting" && acc.rerun_by_sub)) || backfilled;
         let attention = finished || status == "waiting";
         // 알리지 않고 둔 "답 없는 끝남"에 이제 답이 붙었으면 새 끝남이다(그 답으로 알린다)
         let answered_now = old.as_ref().is_some_and(|(_, _, n, empty)| *n == 0 && *empty) && !acc.no_answer();
         let was_attention = (FINISHED.contains(&was) || was == "waiting") && !answered_now;
+        // 끝남 알림은 요청당 한 번 — 이 요청이 띄운 백그라운드 하위가 아직 돌면 미룬다(실패·중단·30분 조용·부모 사라짐·다음 요청이면 푼다).
+        // 미뤘던 요청(끝났는데 아직 안 알림)은 하위가 다 끝나 다시 끝날 때 한 번 알린다
+        let sub_counts = crate::subagent::counts(acc.subs.iter().map(|s| (s.background, s.status)));
+        let parent_alive = self.live.get(sid).is_some_and(|l| l.alive);
+        let quiet_ms = acc.last_activity_at.as_deref().or(Some(acc.prompt_at.as_str())).and_then(time::age_ms);
+        let hold = finished && crate::subagent::hold_finish(&sub_counts, acc.closed, parent_alive, quiet_ms);
+        let held_before = sub_counts.total > 0
+            && acc.subs.iter().any(|s| s.background)
+            && old.as_ref().is_some_and(|(_, s, n, _)| *n == 0 && FINISHED.contains(&s.as_str()));
         // 앱에서 보낸 말이 답 없이 끝남 — 이어서 띄운 직후의 오판일 수 있어 알림은 첫 답 전 유예 뒤로(`notify_deferred`).
         // 숨기지는 않는다(리뷰 필수 2: 느린 기동에서 보낸 말 본문이 "끝남" 알림으로 뜨고 답이 오면 또 왔다)
         let defer = from_app && acc.no_answer() && time::age_ms(&acc.prompt_at).is_some_and(|a| a < self.empty_grace_ms);
@@ -1544,19 +2148,48 @@ impl Ingestor {
                 params![turn_id],
             );
         }
-        if attention && !was_attention && !already && !hidden && recent && !no_result_side && !defer && !stopped_by_user {
+        if attention && (!was_attention || held_before) && !already && !hidden && recent && !no_result_side && !defer && !stopped_by_user && !hold {
             let body = acc
                 .summary
                 .clone()
                 .or_else(|| acc.response.clone())
                 .unwrap_or_else(|| acc.prompt_text.clone());
-            let text = if from_app && finished && acc.no_answer() { no_answer_text(&body) } else { text::clip(text::first_line(&body), 140) };
+            // 답이 필요한 결과는 묻는 줄을, 질문 도구로 묻는 중이면 그 물음을, 그 밖엔 결과 요약을(Claude Code 요약 → 규칙 요약 —
+            // `digest::summary_line`, 모델 요약은 뒤에 생긴다). 알림 본문을 끈 설정은 lib.rs notify 가 그대로 지킨다
+            let ask = if needs_input {
+                acc.response.as_deref().and_then(text::ask_line)
+            } else if status == "waiting" {
+                acc.steps
+                    .iter()
+                    .rev()
+                    .find(|s| s.kind == "tool")
+                    .filter(|s| s.name.as_deref() == Some("AskUserQuestion"))
+                    .map(|s| text::clip(text::first_line(s.text.trim()).trim(), 140))
+                    .filter(|q| !q.is_empty())
+            } else {
+                None
+            };
+            let text = if from_app && finished && acc.no_answer() {
+                no_answer_text(&body)
+            } else {
+                ask.unwrap_or_else(|| {
+                    let line = crate::digest::summary_line(acc.response.as_deref(), acc.summary.as_deref(), None)
+                        .unwrap_or_else(|| text::first_line(&body).to_string());
+                    // 백그라운드 하위를 띄운 요청 — "하위 N개 끝남(실패 k · 중단 m) — 결과 첫 줄"
+                    if acc.subs.iter().any(|s| s.background) && !needs_input {
+                        crate::subagent::finish_text(&sub_counts, &text::clip(&line, 120))
+                    } else {
+                        text::clip(&line, 140)
+                    }
+                })
+            };
             rep.finished.push(Finished { turn_id, session_id: sid.to_string(), status: status.clone(), needs_input, text });
             let _ = self.conn.execute("UPDATE turn SET notified = 1 WHERE id = ?1", params![turn_id]);
         }
         if status == "waiting" || !finished {
-            // 다시 돌기 시작하면 다음 완료 때 또 알릴 수 있게
-            if was_attention && !attention {
+            // 다시 돌기 시작하면 다음 완료 때 또 알릴 수 있게 — 하위 완료 알림으로 부모가 이어 쓰는 것은 같은 요청의 후속 정리라
+            // 다시 알리지 않는다(요청당 한 번). 승인 대기는 아래 attention 으로 따로 알린다
+            if was_attention && !attention && !acc.rerun_by_sub {
                 let _ = self.conn.execute("UPDATE turn SET notified = 0 WHERE id = ?1", params![turn_id]);
             }
         }
@@ -1643,8 +2276,34 @@ fn read_lines(path: &Path, start: u64, mut f: impl FnMut(u64, &[u8])) -> std::io
     Ok(pos)
 }
 
+/// 같은 요청과 작업 중 받은 답에서 이어지는 새 모델 글/도구 결과만 가린다.
+fn redact_active_value(st: &FileState, value: &mut Value) {
+    if let Some(main) = &st.open {
+        for src in main.echo_src.iter().chain(main.echo_follow.iter()) {
+            src.redactor(&st.session_id).apply_json(value);
+        }
+    }
+}
+
 fn feed(st: &mut FileState, line_start: u64, raw: &[u8], closed: &mut Vec<TurnAcc>, patch: &mut SessionPatch) {
-    let Ok(line) = serde_json::from_slice::<Line>(raw) else { return };
+    let Ok(mut line) = serde_json::from_slice::<Line>(raw) else { return };
+    // 1회성 판별(`oneshot.rs`): 처음 본 진입점 · 그 뒤 대화형 진입점 줄(sdk 로 시작하지 않는 값)이 이어 붙었나 — 곁가지 줄은 보지 않는다
+    if let Some(e) = line.entrypoint.as_deref().filter(|_| !line.is_sidechain) {
+        match st.first_entry.as_deref() {
+            None => st.first_entry = Some(text::clip(e, 40)),
+            Some(f) if f != e && !e.starts_with("sdk") => st.entry_other = true,
+            _ => {}
+        }
+    }
+    // 작업 중에 받은 답은 원래 요청과 별도 답 카드 양쪽에 같은 모델 출력이 들어간다.
+    // 새 출력만 먼저 가려서 원래 요청의 앞선 정상 글을 덮어쓰지 않는다.
+    let model_output = line.typ.as_deref() == Some("assistant") || line.typ.as_deref() == Some("system")
+        || (line.typ.as_deref() == Some("user") && line.message.as_ref().and_then(|m| m.content.as_ref()).and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))));
+    if model_output {
+        if let Some(v) = line.message.as_mut().and_then(|m| m.content.as_mut()) { redact_active_value(st, v); }
+        if let Some(v) = &mut line.content { redact_active_value(st, v); }
+    }
     let typ = line.typ.as_deref().unwrap_or("");
     let at = line.timestamp.as_deref().and_then(time::normalize);
 
@@ -1770,26 +2429,22 @@ fn on_attachment(st: &mut FileState, line_start: u64, line: &Line, at: Option<St
             side.echo = echo;
             side.cwd = side.cwd.clone().or(main.cwd.clone());
             side.branch = side.branch.clone().or(main.branch.clone());
+            if let Some(src) = &side.echo_src { main.echo_follow.push(src.clone()); }
             st.side.push(side);
         }
         ("prompt", "peer") => {
+            let (peer, body) = text::parse_peer(&prompt);
+            let sender = a.get("origin").and_then(|o| o.get("senderTaskId")).and_then(Value::as_str).filter(|s| !s.is_empty());
+            if let Some(sender) = sender {
+                on_sub_message(st, closed, &Some(when), sender, &text::redact(&body));
+                return;
+            }
             if let Some(main) = st.open.as_mut() {
-                let (peer, body) = text::parse_peer(&prompt);
                 main.step(&Some(when), "ask", Some(peer.unwrap_or_else(|| "다른 세션".into())), text::safe(&body, 2000));
                 main.touch(&at);
             }
         }
-        ("task-notification", _) => {
-            if let Some(main) = st.open.as_mut() {
-                let (tool_id, status, summary) = text::parse_task_notification(&prompt);
-                if let Some(i) = tool_id.as_deref().and_then(|t| main.sub_by_tool.get(t)).copied() {
-                    main.subs[i].ended_at = Some(when.clone());
-                }
-                main.task_notes += 1;
-                main.step(&Some(when), "task", status, text::safe(&summary, 1000));
-                main.touch(&at);
-            }
-        }
+        ("task-notification", _) if st.open.is_some() => on_task_note(st, closed, &Some(when), &prompt),
         _ => {}
     }
 }
@@ -1882,6 +2537,7 @@ fn start_turn(st: &mut FileState, line_start: u64, acc: TurnAcc, closed: &mut Ve
         }
     }
     if let Some(mut prev) = st.open.take() {
+        remember_subs(&mut st.sub_home, &prev);
         prev.closed = true;
         prev.dirty = true;
         closed.push(prev);
@@ -1891,10 +2547,129 @@ fn start_turn(st: &mut FileState, line_start: u64, acc: TurnAcc, closed: &mut Ve
     st.offset = line_start;
 }
 
-/// AI Inbox 입력창에서 보낸 말이면 머리말을 떼고 출처를 `inbox` 로 남긴다
+/// 닫히는 요청의 하위 열쇠(`Agent` 호출 ID · agentId)를 기억한다 — 다음 요청 중에 온 완료 알림·하위가 보낸 말을 띄운 요청에 잇는다
+fn remember_subs(home: &mut HashMap<String, (String, usize)>, acc: &TurnAcc) {
+    for (i, s) in acc.subs.iter().enumerate() {
+        home.insert(s.tool_id.clone(), (acc.uuid.clone(), i));
+        if let Some(k) = &s.key {
+            home.insert(k.clone(), (acc.uuid.clone(), i));
+        }
+    }
+}
+
+/// 하위 줄이 어디 있나 — 열린 요청 · 이번 읽기에서 닫힌 요청 · 이미 저장한 요청(uuid·순번) · 모름
+#[derive(Debug, PartialEq, Eq)]
+enum SubLoc {
+    Open(usize),
+    Closed(usize, usize),
+    Saved(String, usize),
+    Unknown,
+}
+
+fn find_sub(st: &FileState, closed: &[TurnAcc], task_id: Option<&str>, tool_id: Option<&str>) -> SubLoc {
+    let hit = |acc: &TurnAcc| -> Option<usize> {
+        if let Some(i) = tool_id.and_then(|t| acc.sub_by_tool.get(t)) {
+            return Some(*i);
+        }
+        task_id.and_then(|k| acc.subs.iter().position(|s| s.key.as_deref() == Some(k)))
+    };
+    if let Some(i) = st.open.as_ref().and_then(hit) {
+        return SubLoc::Open(i);
+    }
+    if let Some((ci, i)) = closed.iter().enumerate().rev().find_map(|(ci, a)| hit(a).map(|i| (ci, i))) {
+        return SubLoc::Closed(ci, i);
+    }
+    for k in [task_id, tool_id].into_iter().flatten() {
+        if let Some((u, i)) = st.sub_home.get(k) {
+            if let Some(ci) = closed.iter().position(|a| &a.uuid == u) {
+                return SubLoc::Closed(ci, *i);
+            }
+            return SubLoc::Saved(u.clone(), *i);
+        }
+    }
+    SubLoc::Unknown
+}
+
+/// 작업 알림 — 하위면 **띄운 요청**의 하위 줄을 끝낸다(요청을 넘어). 알림 단계와 활동은 지금처럼 열린 요청에 붙는다
+/// (부모가 그 알림을 받아 이어 쓰는 글이 열린 요청에 붙기 때문 — 후속 정리를 따로 모아 보이는 칸은 아직 없다). 하위 완료로 다시 돈 것은 세어 두고
+/// 끝남 알림을 다시 내지 않는다(요청당 한 번)
+fn on_task_note(st: &mut FileState, closed: &mut [TurnAcc], at: &Option<String>, raw: &str) {
+    let n = crate::subagent::parse_note(raw);
+    let loc = find_sub(st, closed, n.task_id.as_deref(), n.tool_use_id.as_deref());
+    let agent_like = n.task_id.as_deref().is_some_and(crate::subagent::looks_like_agent_id);
+    let is_sub = loc != SubLoc::Unknown || agent_like;
+    // 부모가 원래 일을 마친 뒤(쉬는 중 · 다른 하위의 완료 소식으로 후속 정리 중 · 다음 요청으로 넘어간 뒤)에 실패한 하위는 부모의
+    // 후속 정리와 따로 바로 알린다(`settle_sub_fails`). 부모가 아직 원래 일을 하는 중이면 끝남 알림 본문의 "실패 k" 로 충분하다.
+    // 저장한 요청은 `apply_late_subs` 가 SQL 로 가른다
+    if crate::subagent::status_of_note(n.status.as_deref()) == "failed" {
+        let home = match loc {
+            SubLoc::Open(i) => st.open.as_ref().filter(|a| a.past_own_work()).map(|a| (a.uuid.clone(), i)),
+            SubLoc::Closed(ci, i) => Some((closed[ci].uuid.clone(), i)),
+            _ => None,
+        };
+        if let Some((uuid, seq)) = home {
+            st.fails.push(SubFail { uuid, seq, at: at.clone() });
+        }
+    }
+    match loc {
+        SubLoc::Open(i) => {
+            if let Some(acc) = st.open.as_mut() {
+                acc.subs[i].apply(at, &n);
+                acc.dirty = true;
+            }
+        }
+        SubLoc::Closed(ci, i) => {
+            closed[ci].subs[i].apply(at, &n);
+            closed[ci].dirty = true;
+        }
+        SubLoc::Saved(u, i) => st.late.push(LateSub { home: Some((u, i)), task_id: n.task_id.clone(), tool_id: n.tool_use_id.clone(), at: at.clone(), note: n.clone() }),
+        SubLoc::Unknown if agent_like => {
+            st.late.push(LateSub { home: None, task_id: n.task_id.clone(), tool_id: n.tool_use_id.clone(), at: at.clone(), note: n.clone() })
+        }
+        SubLoc::Unknown => {}
+    }
+    if let Some(acc) = st.open.as_mut() {
+        if is_sub && acc.quiet_since_stop() {
+            acc.followups += 1;
+            acc.rerun_by_sub = true;
+        }
+        acc.task_notes += 1;
+        acc.step(at, "task", n.status.clone(), text::safe(&n.summary, 1000));
+        acc.touch(at);
+    }
+}
+
+/// 하위가 부모에게 보낸 말 — 새 요청을 만들지 않고 띄운 요청(메모리에 없으면 열린 요청)의 단계 "하위 에이전트 · 설명 이 보냄"
+fn on_sub_message(st: &mut FileState, closed: &mut [TurnAcc], at: &Option<String>, sender: &str, body: &str) {
+    let loc = find_sub(st, closed, Some(sender), None);
+    let label = |s: Option<&Sub>| crate::subagent::sender_label(s.map(|s| s.description.as_str()), s.map(|s| s.agent_type.as_str()));
+    let text = text::safe(body, 2000);
+    match loc {
+        SubLoc::Closed(ci, i) => {
+            let name = label(closed[ci].subs.get(i));
+            closed[ci].step(at, "ask", Some(name), text);
+        }
+        SubLoc::Open(i) => {
+            if let Some(acc) = st.open.as_mut() {
+                let name = label(acc.subs.get(i));
+                acc.step(at, "ask", Some(name), text);
+                acc.touch(at);
+            }
+        }
+        _ => {
+            if let Some(acc) = st.open.as_mut() {
+                acc.step(at, "ask", Some(label(None)), text);
+                acc.touch(at);
+            }
+        }
+    }
+}
+
+/// Conoti AI 입력창에서 보낸 말이면 머리말을 떼고 출처를 `inbox` 로 남긴다. 앱이 보낸 설문 답의 민감 칸 값은 이 앱에 남기지 않는다
+/// (세션 기록에는 그대로 있다 — `prompt::mask_secrets`)
 fn inbox_or<'a>(body: &str, origin: &'a str) -> (String, &'a str) {
     match crate::conoti::strip_header(body) {
-        Some((rest, o)) => (rest.to_string(), o),
+        Some((rest, o)) => (crate::prompt::mask_secrets(rest), o),
         None => (body.to_string(), origin),
     }
 }
@@ -1919,10 +2694,15 @@ fn on_user(st: &mut FileState, line_start: u64, line: &Line, at: Option<String>,
             }
             if let Some(&i) = acc.sub_by_tool.get(id) {
                 let body = text::text_of(tr.get("content").unwrap_or(&Value::Null));
+                if let Some(k) = line.result_agent_id.as_ref().filter(|_| acc.subs[i].key.is_none()) {
+                    acc.subs[i].key = Some(k.clone());
+                }
                 if body.starts_with("Async agent launched") || body.contains("running in the background") {
                     acc.subs[i].background = true;
                 } else {
-                    acc.subs[i].ended_at = at.clone();
+                    // 포그라운드 하위 — 부모가 결과를 받으면 끝(오류 결과면 실패)
+                    let failed = tr.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                    acc.subs[i].finish(&at, if failed { "failed" } else { "completed" });
                 }
             }
         }
@@ -1953,11 +2733,16 @@ fn on_user(st: &mut FileState, line_start: u64, line: &Line, at: Option<String>,
         }
         Some("peer") => {
             let (peer, body) = text::parse_peer(&raw);
+            if let Some(sender) = line.origin.as_ref().and_then(|o| o.sender_task_id.as_deref()).filter(|s| !s.is_empty()) {
+                // 하위가 부모에게 보낸 말 — 새 요청이 아니다
+                on_sub_message(st, closed, &at, sender, &text::redact(&body));
+                return;
+            }
             let acc = TurnAcc::new(uuid, when, line, text::redact(&body), None, "peer", peer);
             start_turn(st, line_start, acc, closed);
         }
         Some("task-notification") if text::rewake_message(&raw).is_some() => {
-            // AI Inbox 대기 훅이 쉬던 세션을 깨워 넣은 말 → 새 요청
+            // Conoti AI 대기 훅이 쉬던 세션을 깨워 넣은 말 → 새 요청
             let msg = text::rewake_message(&raw).unwrap_or_default();
             let (body, origin) = inbox_or(&msg, "human");
             let mut acc = TurnAcc::new(uuid, when, line, text::redact(&body), None, origin, None);
@@ -1965,19 +2750,12 @@ fn on_user(st: &mut FileState, line_start: u64, line: &Line, at: Option<String>,
             start_turn(st, line_start, acc, closed);
         }
         Some("task-notification") => {
-            if let Some(acc) = st.open.as_mut() {
-                let (tool_id, status, summary) = text::parse_task_notification(&raw);
-                if let Some(i) = tool_id.as_deref().and_then(|t| acc.sub_by_tool.get(t)).copied() {
-                    acc.subs[i].ended_at = at.clone();
-                }
-                acc.task_notes += 1;
-                acc.step(&at, "task", status, text::safe(&summary, 1000));
-                acc.touch(&at);
-            }
+            on_task_note(st, closed, &at, &raw);
         }
         Some(other) => {
-            // auto-continuation 등: 같은 요청의 연장
+            // auto-continuation 등: 같은 요청의 연장(하위 완료로 다시 돈 것이 아니다 — 끝나면 다시 알린다)
             if let Some(acc) = st.open.as_mut() {
+                acc.rerun_by_sub = false;
                 let label = if other == "auto-continuation" { "사용량 한도가 풀려 이어서 진행".to_string() } else { text::safe(text::first_line(&raw), 200) };
                 acc.step(&at, "continue", Some(other.to_string()), label);
                 acc.touch(&at);
@@ -2029,6 +2807,9 @@ fn on_assistant(acc: &mut TurnAcc, line: &Line, at: Option<String>, patch: &mut 
     if let Some(m) = msg.model.as_ref().filter(|m| !m.starts_with('<')) {
         *acc.models.entry(m.clone()).or_default() += 1;
         patch.model = Some(m.clone());
+    }
+    if let Some(api) = claude_api_of(line, msg) {
+        patch.note_api(api);
     }
     if let Some(e) = &line.effort {
         *acc.efforts.entry(e.clone()).or_default() += 1;
@@ -2107,6 +2888,11 @@ fn on_assistant(acc: &mut TurnAcc, line: &Line, at: Option<String>, patch: &mut 
                             background: input.get("run_in_background").and_then(Value::as_bool).unwrap_or(false),
                             started_at: at.clone(),
                             ended_at: None,
+                            tool_id: id.clone(),
+                            key: None,
+                            status: "running",
+                            tokens: None,
+                            result: None,
                         });
                     }
                     "AskUserQuestion" => acc.pending_ask = Some(id.clone()),
@@ -2148,10 +2934,27 @@ fn on_system(acc: &mut TurnAcc, line: &Line, at: Option<String>) {
 
 /// 앱에서 보낸 말이 답 없이 끝났을 때의 알림 글 — "답을 받지 못했습니다 — <보낸 말 첫 줄>"(폰 답 머리말·첨부 목록·답장 줄은 뗀다)
 fn no_answer_text(prompt: &str) -> String {
-    let p = crate::attach::split_block(prompt).0;
+    let p = crate::voice::split_shape(&crate::attach::split_block(prompt).0);
     let p = crate::doc::phone_reply(Some(&p)).map(|x| x.1).unwrap_or(p);
     let line = text::first_line(text::split_quote(&p).1.trim()).to_string();
     text::clip(&format!("답을 받지 못했습니다 — {line}"), 140)
+}
+
+/// 앞 실행이 DB 에 남긴 Claude 세션의 "실행 중" 표시를 메모리 지도에 올린다 — 첫 틱의 등록부 대조(`refresh_registry`)가 지금 등록부에 없는
+/// 세션을 지운다. 지도가 빈 채 시작하면 앱이 꺼져 있던 동안 끝난 세션이 "실행 중"으로 남았다(유령 — 세션 정리 설계 §1-2 의 4).
+/// Codex 는 시작할 때 따로 지운다(잠금 파일로 다시 정한다)
+fn live_from_db(conn: &Connection) -> HashMap<String, Live> {
+    let mut out = HashMap::new();
+    let Ok(mut st) = conn.prepare("SELECT id, live_status, live_pid FROM session WHERE COALESCE(agent, '') <> 'codex' AND live_status IS NOT NULL") else {
+        return out;
+    };
+    let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?))) else {
+        return out;
+    };
+    for (id, status, pid) in rows.flatten() {
+        out.insert(id, Live { alive: true, status, pid, ..Default::default() });
+    }
+    out
 }
 
 /// 훅이 쓰다 만 임시 파일(.tmp)이 한 시간 넘게, 앱이 안 읽어 간 훅 파일(.json — 요청 글 앞부분이 들어 있다)이 2주 넘게 남아 있으면 지운다.
@@ -2178,7 +2981,7 @@ fn clean_stale_spool() {
 }
 
 /// sessions/ 아래 rollout-*.jsonl (연/월/일 폴더 — 깊이 4까지)
-fn walk_rollouts(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64, i64)>) {
+pub(crate) fn walk_rollouts(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64, i64)>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -2201,6 +3004,47 @@ fn walk_rollouts(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64, i64)>) {
 }
 
 /// Codex 기록 첫 줄(session_meta)의 payload — 첫 줄은 지시문이 들어 있어 크다(8MB 까지만 본다)
+/// 기록을 처음부터 다시 읽게 되돌린다(1회성 판정을 미룰 때 · 세션으로 바꿀 때)
+fn shot_reset(st: &mut FileState) {
+    st.read_pos = 0;
+    st.offset = 0;
+    st.open = None;
+    st.side.clear();
+    if st.cx.is_some() {
+        st.cx = Some(cx::CxState::default());
+    }
+    st.first_entry = None;
+    st.entry_other = false;
+}
+
+/// 숨긴 1회성 기록에 요청이 둘 이상 붙었거나(이어 간 대화 — `codex exec resume`·`claude -p --resume`·터미널에서 다시 연 경우)
+/// 대화형 진입점 줄이 붙었다(`claude --resume` 으로 연 대화) — 세션으로 바꾸고 다음 훑기에서 처음부터 다시 읽게 한다.
+/// 숨긴 동안 이미 알린 요청은 다시 알리지 않는다(`quiet`). 바꿨으면 true
+fn shot_promote(st: &mut FileState, closed: &[TurnAcc]) -> bool {
+    for a in closed.iter().chain(st.open.iter()) {
+        if !a.side && !st.shot_turns.contains(&a.uuid) {
+            st.shot_turns.push(a.uuid.clone());
+        }
+    }
+    if st.shot_turns.len() < 2 && !st.entry_other {
+        return false;
+    }
+    st.quiet = std::mem::take(&mut st.shot_done);
+    st.shot_turns.clear();
+    st.shot = Shot::No;
+    shot_reset(st);
+    // 크기를 비워 다음 훑기가 이 파일을 다시 읽게 한다
+    st.size = 0;
+    true
+}
+
+/// 방금 쓴 요청이 다시 알리지 않을 요청이면 이번에 붙은 알림 후보를 뗀다(DB 의 notified 는 그대로 — 다음에도 알리지 않는다)
+fn quiet_tail(rep: &mut Report, before: usize, quiet: &[String], uuid: &str) {
+    if quiet.iter().any(|q| q == uuid) {
+        rep.finished.truncate(before);
+    }
+}
+
 fn codex_meta(path: &Path) -> Option<Value> {
     use std::io::Read;
     let f = File::open(path).ok()?;
@@ -2258,8 +3102,34 @@ pub fn pid_alive(pid: i64) -> bool {
 }
 
 #[cfg(test)]
+#[path = "codex_notify_tests.rs"]
+mod codex_notify_tests;
+
+#[cfg(test)]
+#[path = "oneshot_ingest_tests.rs"]
+mod oneshot_ingest_tests;
+
+#[cfg(test)]
+#[path = "ask_cache_ingest_tests.rs"]
+mod ask_cache_ingest_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 앱이 보낸 설문 답(머리말이 있는 말)의 민감 칸 값은 이 앱의 요청 글에 남기지 않는다 — 사람이 터미널에 친 같은 꼴의 글은 그대로
+    #[test]
+    fn app_sent_survey_answers_are_stored_with_secrets_masked() {
+        let qs = [crate::prompt::Question { text: "비밀번호는?".into(), kind: crate::prompt::QKind::Text, options: vec![], required: true, secret: true }];
+        let ans = [crate::prompt::Answer { text: Some("hunter2".into()), ..Default::default() }];
+        let body = crate::prompt::compose_answer(&qs, &ans);
+        let sent = crate::conoti::wrap_desk(&format!("{}\n\n{body}", text::quote_line(3, "response", "비밀번호는?")));
+        let (stored, origin) = inbox_or(&sent, "human");
+        assert_eq!(origin, "inbox");
+        assert!(!stored.contains("hunter2") && stored.contains(crate::prompt::SECRET_MASKED) && stored.starts_with("답장: #3"));
+        let (typed, origin) = inbox_or(&body, "human");
+        assert_eq!((typed.as_str(), origin), (body.as_str(), "human"), "앱 머리말이 없는 말은 그대로");
+    }
 
     fn run(lines: &[Value]) -> (Vec<TurnAcc>, Option<TurnAcc>) {
         let (closed, st) = run_state(lines);
@@ -2295,6 +3165,11 @@ mod tests {
     fn ingestor() -> Ingestor {
         let conn = Connection::open_in_memory().unwrap();
         db::migrate(&conn).unwrap();
+        ingestor_with(conn)
+    }
+
+    /// 시험용 수집기(마이그레이션한 연결) — 파일 DB 를 다른 연결과 나눠 쓰는 시험(`codex_notify_tests`)도 쓴다
+    pub(super) fn ingestor_with(conn: Connection) -> Ingestor {
         Ingestor {
             conn,
             installed_at: "2000-01-01T00:00:00.000Z".into(),
@@ -2302,6 +3177,7 @@ mod tests {
             files: HashMap::new(),
             live: HashMap::new(),
             tick_no: 0,
+            swept_at: None,
             codex_enabled: true,
             codex_since: "2000-01-01T00:00:00.000Z".into(),
             codex_names: HashMap::new(),
@@ -2310,7 +3186,43 @@ mod tests {
             codex_written: HashMap::new(),
             last_clear: None,
             empty_grace_ms: 60_000,
+            started_at: "2000-01-01T00:00:00.000Z".into(),
+            shot_mode: oneshot::DEFAULT,
+            shot_mode_claude: oneshot::DEFAULT,
+            sub_fails: Vec::new(),
+            end_alerts: HashMap::new(),
+            ask: Default::default(),
         }
+    }
+
+    /// 앞 실행이 남긴 "실행 중"(앱이 꺼져 있던 동안 끝난 세션)은 새 수집기의 첫 등록부 대조가 지운다 — 이름은 남긴다(세션 정리 설계 §1-2 의 4).
+    /// 변이 검사: `live_from_db` 가 아무것도 올리지 않으면 빨개진다(`new` 가 이 함수로 지도를 채우는지는 `new_seeds_the_live_map_from_the_db`)
+    #[test]
+    fn ghost_live_from_a_previous_run_is_cleared_on_the_first_registry_pass() {
+        let mut ing = ingestor();
+        ing.conn
+            .execute("INSERT INTO session (id, live_status, live_pid, live_name) VALUES ('sess-ghost-000001', 'busy', 2147480000, 'alpha')", [])
+            .unwrap();
+        ing.conn.execute("INSERT INTO session (id) VALUES ('sess-quiet-000001')", []).unwrap();
+        ing.live = live_from_db(&ing.conn);
+        assert_eq!(ing.live.len(), 1, "실행 중 표시가 있던 Claude 세션만");
+        let mut rep = Report::default();
+        ing.refresh_registry(&mut rep);
+        let st: (Option<String>, Option<i64>, Option<String>) = ing
+            .conn
+            .query_row("SELECT live_status, live_pid, live_name FROM session WHERE id = 'sess-ghost-000001'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(st, (None, None, Some("alpha".into())));
+        assert!(rep.changed.contains("sess-ghost-000001"));
+        assert!(!rep.changed.contains("sess-quiet-000001"));
+    }
+
+    /// 수집기를 새로 만들 때 DB 의 실행 중 표시로 지도를 채운다(소스 대조 — `new` 는 데이터 폴더를 건드려 시험에서 직접 부르지 않는다)
+    #[test]
+    fn new_seeds_the_live_map_from_the_db() {
+        let src = include_str!("ingest.rs");
+        let body = &src[src.find("pub fn new(conn: Connection) -> Ingestor {").unwrap()..src.find("pub fn tick(&mut self) -> Report {").unwrap()];
+        assert!(body.contains("let live = live_from_db(&conn);") && body.contains("            live,\n"), "Ingestor::new 가 live_from_db 로 시작해야 한다");
     }
 
     /// 앱이 모델을 부르려고 띄운 세션(작업 폴더 `llm-scratch`)은 사용자 세션으로 모이지 않는다 — 되먹임(가짜 세션·태그·이력 검색 대상) 방지
@@ -2744,6 +3656,544 @@ mod tests {
         assert!(acc.quiet_since_stop());
     }
 
+    // ── 하위 에이전트 묶음 v0(subagent.rs) — 필드 구조만 흉내 낸 합성 줄(실제 기록 내용 없음) ──
+
+    const AGENT_A: &str = "a0b1c2d3e4f5a6b7c";
+    const AGENT_B: &str = "b1c2d3e4f5a6b7c8d";
+
+    fn spawn(at: &str, tool: &str, desc: &str) -> Value {
+        json!({"type":"assistant","timestamp":at,"requestId":format!("r-{tool}"),
+               "message":{"content":[{"type":"tool_use","id":tool,"name":"Agent",
+               "input":{"description":desc,"subagent_type":"research","run_in_background":true}}],"usage":{"output_tokens":1}}})
+    }
+    fn launched(at: &str, tool: &str, agent: &str) -> Value {
+        json!({"type":"user","timestamp":at,"toolUseResult":{"status":"async_launched","agentId":agent,"isAsync":true},
+               "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":tool,"content":"Async agent launched successfully."}]}})
+    }
+    fn stop_line(at: &str, pending: i64) -> Value {
+        json!({"type":"system","subtype":"turn_duration","timestamp":at,"durationMs":1000,"pendingBackgroundAgentCount":pending})
+    }
+    fn note(at: &str, task: &str, tool: &str, status: &str) -> Value {
+        json!({"type":"user","timestamp":at,"origin":{"kind":"task-notification"},
+               "message":{"role":"user","content":format!("<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{tool}</tool-use-id>\n<status>{status}</status>\n<summary>Agent finished</summary>\n<usage><subagent_tokens>1200</subagent_tokens></usage>\n</task-notification>")}})
+    }
+
+    /// 하위가 부모에게 보낸 말(peer + senderTaskId)은 새 요청이 아니라 띄운 요청의 단계 — 다른 세션의 말(senderTaskId 없음)은 그대로 새 요청
+    #[test]
+    fn subagent_message_is_a_step_not_a_turn() {
+        let (closed, st) = run_state(&[
+            human("u1", "2026-09-23T01:00:00.000Z", "조사"),
+            spawn("2026-09-23T01:00:01.000Z", "t1", "깃허브 조사"),
+            launched("2026-09-23T01:00:02.000Z", "t1", AGENT_A),
+            stop_line("2026-09-23T01:00:03.000Z", 1),
+            json!({"type":"user","uuid":"p1","timestamp":"2026-09-23T01:01:00.000Z","origin":{"kind":"peer","senderTaskId":AGENT_A},
+                   "message":{"role":"user","content":"중간 보고입니다"}}),
+        ]);
+        assert!(closed.is_empty(), "하위가 보낸 말로 요청이 닫히지 않는다");
+        let acc = st.open.unwrap();
+        assert_eq!(acc.uuid, "u1");
+        assert_eq!(acc.subs[0].key.as_deref(), Some(AGENT_A), "도구 결과의 agentId 를 열쇠로");
+        let s = acc.steps.iter().find(|s| s.kind == "ask").expect("단계로 붙는다");
+        assert_eq!(s.name.as_deref(), Some("하위 에이전트 · 깃허브 조사"));
+        assert_eq!(s.text, "중간 보고입니다");
+        // 대기열 줄(queued_command)로 온 같은 말도
+        let (closed, st) = run_state(&[
+            human("u1", "2026-09-23T01:00:00.000Z", "조사"),
+            spawn("2026-09-23T01:00:01.000Z", "t1", "깃허브 조사"),
+            launched("2026-09-23T01:00:02.000Z", "t1", AGENT_A),
+            json!({"type":"attachment","timestamp":"2026-09-23T01:00:30.000Z","attachment":{"type":"queued_command","commandMode":"prompt",
+                   "origin":{"kind":"peer","senderTaskId":AGENT_A},"prompt":"대기열로 온 보고"}}),
+        ]);
+        assert!(closed.is_empty());
+        assert!(st.open.unwrap().steps.iter().any(|s| s.kind == "ask" && s.name.as_deref() == Some("하위 에이전트 · 깃허브 조사")));
+        // 다른 세션이 보낸 말은 지금처럼 새 요청
+        let (closed, open) = run(&[
+            human("u1", "2026-09-23T01:00:00.000Z", "조사"),
+            json!({"type":"user","uuid":"p2","timestamp":"2026-09-23T01:01:00.000Z","origin":{"kind":"peer"},
+                   "message":{"role":"user","content":"<cross-session-message from=\"uds:/tmp/x.sock\" from-name=\"dev-02\">알림</cross-session-message>"}}),
+        ]);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(open.unwrap().peer_name.as_deref(), Some("dev-02"));
+    }
+
+    /// 다음 요청 중에 온 완료 알림은 **띄운 요청**의 하위 줄을 끝낸다(메모리의 닫힌 요청) · tool-use-id 가 어긋나도(이어 받은 하위) task-id 로 ·
+    /// 셸 작업 알림(짧은 ID)은 하위가 되지 않는다 · 알림 단계는 열린 요청에 남는다
+    #[test]
+    fn late_notification_finishes_the_spawning_turn() {
+        let (closed, st) = run_state(&[
+            human("u1", "2026-09-23T01:00:00.000Z", "둘 조사"),
+            spawn("2026-09-23T01:00:01.000Z", "t1", "가"),
+            launched("2026-09-23T01:00:02.000Z", "t1", AGENT_A),
+            spawn("2026-09-23T01:00:03.000Z", "t2", "나"),
+            launched("2026-09-23T01:00:04.000Z", "t2", AGENT_B),
+            stop_line("2026-09-23T01:00:05.000Z", 2),
+            human("u2", "2026-09-23T01:02:00.000Z", "다음 일"),
+            note("2026-09-23T01:03:00.000Z", AGENT_A, "t1", "completed"),
+            note("2026-09-23T01:04:00.000Z", AGENT_B, "toolu_sendmessage_x", "killed"),
+            note("2026-09-23T01:05:00.000Z", "b7x2k9q1z", "toolu_shell", "completed"),
+        ]);
+        assert_eq!(closed.len(), 1);
+        let u1 = &closed[0];
+        assert_eq!(u1.uuid, "u1");
+        assert_eq!((u1.subs[0].status, u1.subs[0].tokens), ("completed", Some(1200)));
+        assert!(u1.subs[0].ended_at.is_some());
+        assert_eq!(u1.subs[1].status, "stopped", "tool-use-id 가 어긋나도 agentId 로 같은 하위");
+        assert_eq!(u1.subs[0].result.as_deref(), Some("Agent finished"));
+        let u2 = st.open.as_ref().unwrap();
+        assert!(u2.subs.is_empty(), "다음 요청에 하위 줄이 생기지 않는다");
+        assert_eq!(u2.task_notes, 3, "알림 단계는 지금처럼 열린 요청 시간순에");
+        assert_eq!(u2.followups, 0, "도는 중에 받은 알림은 후속 정리가 아니다");
+        assert!(st.late.is_empty(), "메모리에 있는 요청은 바로 고친다 · 셸 작업은 하위가 아니다");
+    }
+
+    /// 이미 저장한 요청(메모리에 없음)의 하위 — 읽은 뒤 SQL 로 끝낸다. 앱 재시작 뒤(열쇠 지도 없음)에도 저장한 agentId 로 찾는다
+    #[test]
+    fn late_notification_updates_a_saved_turn() {
+        let ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES ('s')", []).unwrap();
+        let (mut closed, mut st) = run_state(&[
+            human("u1", "2026-09-23T01:00:00.000Z", "조사"),
+            spawn("2026-09-23T01:00:01.000Z", "t1", "가"),
+            launched("2026-09-23T01:00:02.000Z", "t1", AGENT_A),
+            spawn("2026-09-23T01:00:03.000Z", "t2", "나"),
+            launched("2026-09-23T01:00:04.000Z", "t2", AGENT_B),
+            stop_line("2026-09-23T01:00:05.000Z", 2),
+            human("u2", "2026-09-23T01:02:00.000Z", "다음 일"),
+        ]);
+        let mut rep = Report::default();
+        for a in closed.iter_mut() {
+            ing.flush_turn("s", a, &mut rep);
+        }
+        ing.flush_turn("s", st.open.as_mut().unwrap(), &mut rep);
+        let row = |ing: &Ingestor, seq: i64| -> (Option<String>, Option<String>, Option<i64>, Option<String>) {
+            ing.conn
+                .query_row(
+                    "SELECT ts.status, ts.agent_key, ts.tokens, ts.ended_at FROM turn_subagent ts JOIN turn t ON t.id = ts.turn_id
+                      WHERE t.prompt_uuid = 'u1' AND ts.seq = ?1",
+                    params![seq],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(row(&ing, 0).0.as_deref(), Some("running"));
+        assert_eq!(row(&ing, 0).1.as_deref(), Some(AGENT_A), "열쇠를 저장한다");
+        // 다음 읽기 — u1 은 저장돼 메모리에 없다(열쇠 지도로 위치를 안다)
+        let mut closed2 = Vec::new();
+        let mut patch = SessionPatch::default();
+        let raw = serde_json::to_vec(&note("2026-09-23T01:03:00.000Z", AGENT_A, "t1", "completed")).unwrap();
+        feed(&mut st, 10_000, &raw, &mut closed2, &mut patch);
+        assert_eq!(st.late.len(), 1);
+        assert_eq!(ing.apply_late_subs("s", std::mem::take(&mut st.late), &mut Vec::new()), 1);
+        let (status, _, tokens, ended) = row(&ing, 0);
+        assert_eq!((status.as_deref(), tokens), (Some("completed"), Some(1200)));
+        assert!(ended.is_some());
+        // 앱 재시작 뒤 — 새 상태(열쇠 지도 없음)에서 agentId 만으로
+        let mut fresh = FileState::fresh("s".into(), 0, 0, false, false);
+        fresh.primed = true;
+        let raw = serde_json::to_vec(&human("u3", "2026-09-23T01:05:00.000Z", "또 다음")).unwrap();
+        feed(&mut fresh, 0, &raw, &mut closed2, &mut patch);
+        let raw = serde_json::to_vec(&note("2026-09-23T01:06:00.000Z", AGENT_B, "toolu_other", "failed")).unwrap();
+        feed(&mut fresh, 500, &raw, &mut closed2, &mut patch);
+        assert_eq!(fresh.late.len(), 1);
+        assert!(fresh.late[0].home.is_none());
+        assert_eq!(ing.apply_late_subs("s", std::mem::take(&mut fresh.late), &mut Vec::new()), 1);
+        assert_eq!(row(&ing, 1).0.as_deref(), Some("failed"));
+        // 같은 기록을 두 번 읽어도 줄 수는 그대로(불변식 3) · 하위는 세션 행을 만들지 않는다(불변식 1)
+        let n: i64 = ing.conn.query_row("SELECT COUNT(*) FROM turn_subagent", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+        let n: i64 = ing.conn.query_row("SELECT COUNT(*) FROM session", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+
+    /// 백그라운드 하위가 돌면 끝남 알림을 미루고, 하위가 끝나 부모가 정리하면 한 번("하위 N개 끝남 — …").
+    /// 그 뒤 하위 완료로 다시 돌아도 다시 알리지 않는다 · 후속 정리 횟수를 센다 · 요청 토큰에 하위 토큰을 더하지 않는다
+    #[test]
+    fn subagent_finish_is_announced_once_per_turn() {
+        let secs = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES ('s')", []).unwrap();
+        ing.live.insert("s".into(), Live { alive: true, ..Default::default() });
+        let base = vec![
+            human("u1", &secs(-60), "둘 조사"),
+            spawn(&secs(-59), "t1", "가"),
+            launched(&secs(-58), "t1", AGENT_A),
+            spawn(&secs(-57), "t2", "나"),
+            launched(&secs(-56), "t2", AGENT_B),
+            said(&secs(-55), "두 하위를 띄웠습니다"),
+            stop_line(&secs(-54), 0),
+        ];
+        let mut rep = Report::default();
+        let (_, open) = run(&base);
+        let mut a = open.unwrap();
+        ing.flush_turn("s", &mut a, &mut rep);
+        let status: String = ing.conn.query_row("SELECT status FROM turn WHERE prompt_uuid = 'u1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(status, "done");
+        assert!(rep.finished.is_empty(), "백그라운드 하위가 돌면 끝남 알림을 미룬다");
+        // 첫 하위 끝 → 부모가 정리 → 둘째가 아직 돌아 여전히 미룸
+        let mut l2 = base.clone();
+        l2.extend([note(&secs(-40), AGENT_A, "t1", "completed"), said(&secs(-39), "가 정리"), stop_line(&secs(-38), 0)]);
+        let (_, open) = run(&l2);
+        let mut a = open.unwrap();
+        assert_eq!(a.followups, 1);
+        ing.flush_turn("s", &mut a, &mut rep);
+        assert!(rep.finished.is_empty(), "하위가 남아 있으면 계속 미룬다");
+        // 둘째 끝 → 부모 정리 → 한 번 알림
+        let mut l3 = l2.clone();
+        l3.extend([note(&secs(-20), AGENT_B, "t2", "completed"), said(&secs(-19), "모두 정리했습니다"), stop_line(&secs(-18), 0)]);
+        let (_, open) = run(&l3);
+        let mut a = open.unwrap();
+        assert_eq!(a.followups, 2);
+        ing.flush_turn("s", &mut a, &mut rep);
+        assert_eq!(rep.finished.len(), 1, "요청당 한 번");
+        assert!(rep.finished[0].text.starts_with("하위 2개 끝남"), "{}", rep.finished[0].text);
+        let (followups, out): (i64, i64) = ing.conn.query_row("SELECT followups, output_tokens FROM turn WHERE prompt_uuid = 'u1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(followups, 2);
+        assert!(out < 1200, "요청 토큰에 하위 토큰(알림의 subagent_tokens)을 더하지 않는다: {out}");
+        // 하위 완료 알림으로 다시 돌고 끝나도 다시 알리지 않는다(도는 동안 한 번 저장돼 '작업 중'을 거쳐도)
+        let mut l4 = l3.clone();
+        l4.push(note(&secs(-10), AGENT_B, "toolu_again", "completed"));
+        let (_, open) = run(&l4);
+        let mut a = open.unwrap();
+        ing.flush_turn("s", &mut a, &mut rep);
+        let mut l5 = l4.clone();
+        l5.extend([said(&secs(-9), "다시 정리"), stop_line(&secs(-8), 0)]);
+        let (_, open) = run(&l5);
+        let mut a = open.unwrap();
+        ing.flush_turn("s", &mut a, &mut rep);
+        assert_eq!(rep.finished.len(), 1, "후속 정리로 다시 끝나도 한 번뿐");
+    }
+
+    /// 하위 실패 즉시 알림(갈림길 2) — 기록 파일을 이어 읽으며 실제 순서대로: 띄움 → A 끝 → (부모 정리) → B 실패 → 부모가 후속 정리를 하는 동안.
+    /// 실패 알림 줄이 부모를 '작업 중'으로 되돌려도 실패는 유예(3초) 뒤 따로 한 번 · 부모가 정리를 마치면 끝남 한 번(실패 1 포함) ·
+    /// 같은 기록을 처음부터 다시 읽어도(앱 재시작) 다시 알리지 않는다 · 유예 안에 부모가 끝나면 끝남 하나로 · 부모가 원래 일을 하는 중의
+    /// 실패는 따로 알리지 않는다(끝남 본문이 담는다)
+    #[test]
+    fn sub_failure_is_announced_promptly_while_the_parent_follows_up() {
+        let secs = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let dir = std::env::temp_dir().join(format!("aiinbox-subfail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let write = |lines: &[Value]| {
+            let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, body).unwrap();
+        };
+        let read = |ing: &mut Ingestor, rep: &mut Report| {
+            let md = std::fs::metadata(&path).unwrap();
+            ing.process_file(&path, md.len(), 0, rep);
+        };
+        let kinds = |rep: &Report| rep.finished.iter().map(|f| f.status.clone()).collect::<Vec<_>>();
+        let now = || chrono::Utc::now().timestamp_millis();
+
+        let mut ing = ingestor();
+        ing.live.insert("s".into(), Live { alive: true, ..Default::default() });
+        ing.files.insert(path.clone(), FileState::fresh("s".into(), 0, 0, false, false));
+        let mut lines = vec![
+            human("u1", &secs(-60), "둘 조사"),
+            spawn(&secs(-59), "t1", "README 조사"),
+            launched(&secs(-58), "t1", AGENT_A),
+            spawn(&secs(-57), "t2", "테스트 정리"),
+            launched(&secs(-56), "t2", AGENT_B),
+            said(&secs(-55), "두 하위를 띄웠습니다"),
+            stop_line(&secs(-54), 2),
+            note(&secs(-40), AGENT_A, "t1", "completed"),
+            said(&secs(-39), "README 정리"),
+            stop_line(&secs(-38), 1),
+        ];
+        write(&lines);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        ing.settle_sub_fails(&mut rep, now());
+        assert!(rep.finished.is_empty(), "B 가 아직 돌아 끝남을 미룬다: {:?}", kinds(&rep));
+
+        // B 실패 — 알림 줄이 부모를 다시 '작업 중'으로 만든다
+        lines.push(note(&secs(-2), AGENT_B, "t2", "failed"));
+        write(&lines);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        let status: String = ing.conn.query_row("SELECT status FROM turn WHERE prompt_uuid = 'u1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(status, "running", "부모가 실패 소식을 받아 다시 도는 중");
+        let t0 = now();
+        ing.settle_sub_fails(&mut rep, t0);
+        assert!(rep.finished.is_empty(), "유예 안에는 아직: {:?}", kinds(&rep));
+        let mut rep = Report::default();
+        ing.settle_sub_fails(&mut rep, t0 + SUB_FAIL_DEBOUNCE_MS + 10);
+        assert_eq!(kinds(&rep), vec![crate::subagent::SUB_FAILED.to_string()], "부모가 정리하는 중이어도 실패는 유예 뒤 바로 한 번");
+        assert!(rep.finished[0].text.starts_with("하위 「테스트 정리」 실패"), "{}", rep.finished[0].text);
+        let mut rep = Report::default();
+        ing.settle_sub_fails(&mut rep, t0 + 60_000);
+        assert!(rep.finished.is_empty(), "실패 알림은 한 번뿐");
+
+        // 부모가 후속 정리를 마친다 → 끝남 한 번(실패 1 포함)
+        lines.extend([said(&secs(-1), "B 실패를 정리했습니다"), stop_line(&secs(0), 0)]);
+        write(&lines);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        ing.settle_sub_fails(&mut rep, now());
+        assert_eq!(kinds(&rep), vec!["done".to_string()], "끝남은 요청당 한 번");
+        assert!(rep.finished[0].text.starts_with("하위 2개 끝남(실패 1)"), "{}", rep.finished[0].text);
+
+        // 앱 재시작 — 같은 기록을 처음부터 다시 읽어도 실패·끝남 모두 다시 알리지 않는다
+        ing.files.insert(path.clone(), FileState::fresh("s".into(), 0, 0, false, false));
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        ing.settle_sub_fails(&mut rep, now() + 60_000);
+        assert!(rep.finished.is_empty(), "다시 읽은 실패는 알리지 않는다: {:?}", kinds(&rep));
+
+        // 유예 안에 부모가 정리를 마치면 끝남 하나로(본문에 실패 1)
+        let mut ing = ingestor();
+        ing.live.insert("s".into(), Live { alive: true, ..Default::default() });
+        ing.files.insert(path.clone(), FileState::fresh("s".into(), 0, 0, false, false));
+        let mut quick = lines[..10].to_vec();
+        write(&quick);
+        read(&mut ing, &mut Report::default());
+        quick.extend([note(&secs(-3), AGENT_B, "t2", "failed"), said(&secs(-2), "B 실패 정리"), stop_line(&secs(-1), 0)]);
+        write(&quick);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        let t0 = now();
+        ing.settle_sub_fails(&mut rep, t0);
+        ing.settle_sub_fails(&mut rep, t0 + SUB_FAIL_DEBOUNCE_MS + 10);
+        assert_eq!(kinds(&rep), vec!["done".to_string()], "유예 안의 끝남이 실패를 담는다 — 알림 하나");
+        assert!(rep.finished[0].text.contains("실패 1"), "{}", rep.finished[0].text);
+
+        // 부모가 원래 일을 하는 중(아직 멈추지 않음)의 실패는 따로 알리지 않는다
+        let mut ing = ingestor();
+        ing.live.insert("s".into(), Live { alive: true, ..Default::default() });
+        ing.files.insert(path.clone(), FileState::fresh("s".into(), 0, 0, false, false));
+        write(&[
+            human("u1", &secs(-30), "하나 조사"),
+            spawn(&secs(-29), "t1", "README 조사"),
+            launched(&secs(-28), "t1", AGENT_A),
+            note(&secs(-5), AGENT_A, "t1", "failed"),
+        ]);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        ing.settle_sub_fails(&mut rep, now() + 60_000);
+        assert!(rep.finished.is_empty(), "부모가 아직 일하는 중 — 끝남 본문이 담는다: {:?}", kinds(&rep));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 화면 실측 순서 — 띄움 → (부모 멈춤) → A 끝(그 소식으로 부모가 후속 정리를 시작해 '작업 중', 아직 답 없음) → B 실패 →
+    /// 12초 뒤 부모 후속 답. 부모의 원래 일은 이미 끝났으니(멈춘 뒤 후속 정리 중) 실패는 유예(3초) 뒤 따로 한 번, 후속 답이 끝나면
+    /// 끝남 한 번(실패 1 포함). 후속 답이 유예 안에 끝나면 끝남 하나가 실패를 담는다
+    #[test]
+    fn sub_failure_while_parent_follows_up_a_sibling_is_announced_promptly() {
+        let secs = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let dir = std::env::temp_dir().join(format!("aiinbox-subfail-followup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let write = |lines: &[Value]| {
+            let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, body).unwrap();
+        };
+        let read = |ing: &mut Ingestor, rep: &mut Report| {
+            let md = std::fs::metadata(&path).unwrap();
+            ing.process_file(&path, md.len(), 0, rep);
+        };
+        let kinds = |rep: &Report| rep.finished.iter().map(|f| f.status.clone()).collect::<Vec<_>>();
+        let now = || chrono::Utc::now().timestamp_millis();
+        let fresh = |path: &std::path::PathBuf| {
+            let mut ing = ingestor();
+            ing.live.insert("s".into(), Live { alive: true, ..Default::default() });
+            ing.files.insert(path.clone(), FileState::fresh("s".into(), 0, 0, false, false));
+            ing
+        };
+
+        let base = vec![
+            human("u1", &secs(-60), "둘 조사"),
+            spawn(&secs(-59), "t1", "README 조사"),
+            launched(&secs(-58), "t1", AGENT_A),
+            spawn(&secs(-57), "t2", "테스트 정리"),
+            launched(&secs(-56), "t2", AGENT_B),
+            said(&secs(-55), "두 하위를 띄웠습니다"),
+            stop_line(&secs(-54), 2),
+            note(&secs(-20), AGENT_A, "t1", "completed"),
+        ];
+        let mut ing = fresh(&path);
+        let mut lines = base.clone();
+        write(&lines);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        ing.settle_sub_fails(&mut rep, now());
+        assert!(rep.finished.is_empty(), "B 가 아직 돌아 끝남을 미룬다: {:?}", kinds(&rep));
+
+        // B 실패 — 부모는 A 끝 소식으로 후속 정리 중(답 없음)
+        lines.push(note(&secs(-18), AGENT_B, "t2", "failed"));
+        write(&lines);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        let status: String = ing.conn.query_row("SELECT status FROM turn WHERE prompt_uuid = 'u1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(status, "running", "부모가 후속 정리 중");
+        let t0 = now();
+        ing.settle_sub_fails(&mut rep, t0);
+        assert!(rep.finished.is_empty(), "유예 안에는 아직: {:?}", kinds(&rep));
+        let mut rep = Report::default();
+        ing.settle_sub_fails(&mut rep, t0 + SUB_FAIL_DEBOUNCE_MS + 10);
+        assert_eq!(kinds(&rep), vec![crate::subagent::SUB_FAILED.to_string()], "후속 정리 중의 실패도 유예 뒤 따로 한 번");
+        assert!(rep.finished[0].text.starts_with("하위 「테스트 정리」 실패"), "{}", rep.finished[0].text);
+
+        // 12초 뒤 후속 답 → 끝남 한 번(실패 1)
+        lines.extend([said(&secs(-6), "README 정리·테스트 실패 확인"), stop_line(&secs(-5), 0)]);
+        write(&lines);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        ing.settle_sub_fails(&mut rep, now() + 60_000);
+        assert_eq!(kinds(&rep), vec!["done".to_string()], "끝남은 요청당 한 번");
+        assert!(rep.finished[0].text.starts_with("하위 2개 끝남(실패 1)"), "{}", rep.finished[0].text);
+
+        // 후속 답이 유예 안에 끝나면 끝남 하나가 실패를 담는다
+        let mut ing = fresh(&path);
+        let mut quick = base.clone();
+        write(&quick);
+        read(&mut ing, &mut Report::default());
+        quick.extend([note(&secs(-4), AGENT_B, "t2", "failed"), said(&secs(-3), "정리"), stop_line(&secs(-2), 0)]);
+        write(&quick);
+        let mut rep = Report::default();
+        read(&mut ing, &mut rep);
+        let t0 = now();
+        ing.settle_sub_fails(&mut rep, t0);
+        ing.settle_sub_fails(&mut rep, t0 + SUB_FAIL_DEBOUNCE_MS + 10);
+        assert_eq!(kinds(&rep), vec!["done".to_string()], "유예 안의 끝남이 실패를 담는다 — 알림 하나");
+        assert!(rep.finished[0].text.contains("실패 1"), "{}", rep.finished[0].text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 다음 요청으로 넘어간 뒤(이미 저장한 요청) 실패한 하위도 바로 알린다 — 앞 상태가 이미 실패면(다시 읽음) 알리지 않는다
+    #[test]
+    fn late_sub_failure_on_a_saved_turn_is_announced_once() {
+        let secs = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES ('s')", []).unwrap();
+        let (_, open) = run(&[
+            human("u1", &secs(-60), "조사"),
+            spawn(&secs(-59), "t1", "깃허브 조사"),
+            launched(&secs(-58), "t1", AGENT_A),
+            said(&secs(-57), "띄웠습니다"),
+            stop_line(&secs(-56), 1),
+        ]);
+        ing.flush_turn("s", &mut open.unwrap(), &mut Report::default());
+        let late = |at: String| LateSub { home: Some(("u1".into(), 0)), task_id: Some(AGENT_A.into()), tool_id: Some("t1".into()), at: Some(at.clone()),
+            note: crate::subagent::parse_note(&format!("<task-notification><task-id>{AGENT_A}</task-id><tool-use-id>t1</tool-use-id><status>failed</status><summary>막힘</summary></task-notification>")) };
+        let mut failed = Vec::new();
+        assert_eq!(ing.apply_late_subs("s", vec![late(secs(-3))], &mut failed), 1);
+        ing.queue_sub_fails("s", failed);
+        let t0 = chrono::Utc::now().timestamp_millis();
+        let mut rep = Report::default();
+        ing.settle_sub_fails(&mut rep, t0 + SUB_FAIL_DEBOUNCE_MS + 10);
+        assert_eq!(rep.finished.len(), 1);
+        assert_eq!(rep.finished[0].status, crate::subagent::SUB_FAILED);
+        assert_eq!(rep.finished[0].text, "하위 「깃허브 조사」 실패 — 막힘");
+        // 같은 알림을 다시 읽음(앞 상태가 이미 실패) — 다시 알리지 않는다
+        let mut failed = Vec::new();
+        assert_eq!(ing.apply_late_subs("s", vec![late(secs(-3))], &mut failed), 1);
+        assert!(failed.is_empty(), "앞 상태가 이미 실패");
+        ing.queue_sub_fails("s", failed);
+        let mut rep = Report::default();
+        ing.settle_sub_fails(&mut rep, t0 + 60_000);
+        assert!(rep.finished.is_empty());
+        // 알림 창(10분)보다 오래된 실패는 알리지 않는다
+        ing.conn.execute("UPDATE turn_subagent SET status = 'running'", []).unwrap();
+        let mut failed = Vec::new();
+        assert_eq!(ing.apply_late_subs("s", vec![late(secs(-11 * 60))], &mut failed), 1);
+        assert_eq!(failed.len(), 1);
+        ing.queue_sub_fails("s", failed);
+        let mut rep = Report::default();
+        ing.settle_sub_fails(&mut rep, t0 + 60_000);
+        assert!(rep.finished.is_empty());
+    }
+
+    /// 미룬 알림을 푸는 경우 — 부모가 끝난 뒤 하위 실패는 바로 · 부모 프로세스가 사라지면 바로
+    #[test]
+    fn held_finish_is_released_on_failure_or_dead_parent() {
+        let secs = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES ('s')", []).unwrap();
+        ing.live.insert("s".into(), Live { alive: true, ..Default::default() });
+        let base = vec![
+            human("u1", &secs(-60), "둘 조사"),
+            spawn(&secs(-59), "t1", "가"),
+            launched(&secs(-58), "t1", AGENT_A),
+            spawn(&secs(-57), "t2", "나"),
+            launched(&secs(-56), "t2", AGENT_B),
+            said(&secs(-55), "띄웠습니다"),
+            stop_line(&secs(-54), 0),
+        ];
+        let mut rep = Report::default();
+        let (_, open) = run(&base);
+        ing.flush_turn("s", &mut open.unwrap(), &mut rep);
+        assert!(rep.finished.is_empty());
+        // 한 하위가 실패(부모는 아직 정리 전) → 바로 한 번
+        let mut l2 = base.clone();
+        l2.push(note(&secs(-30), AGENT_A, "t1", "failed"));
+        let (_, open) = run(&l2);
+        let mut a = open.unwrap();
+        // 알림 줄 자체가 활동이라 '작업 중'이 된다 — 부모가 정리하고 멈추면
+        let mut l3 = l2.clone();
+        l3.extend([said(&secs(-29), "가 실패"), stop_line(&secs(-28), 0)]);
+        ing.flush_turn("s", &mut a, &mut rep);
+        let (_, open) = run(&l3);
+        ing.flush_turn("s", &mut open.unwrap(), &mut rep);
+        assert_eq!(rep.finished.len(), 1, "실패는 남은 하위를 기다리지 않는다");
+        assert!(rep.finished[0].text.contains("실패 1"), "{}", rep.finished[0].text);
+        // 다른 요청: 부모 프로세스가 사라지면 미루지 않는다
+        let mut rep = Report::default();
+        ing.live.get_mut("s").unwrap().alive = false;
+        let other: Vec<Value> = vec![
+            human("v1", &secs(-50), "하나 조사"),
+            spawn(&secs(-49), "t9", "다"),
+            launched(&secs(-48), "t9", "c2d3e4f5a6b7c8d9e"),
+            said(&secs(-47), "띄웠습니다"),
+            stop_line(&secs(-46), 0),
+        ];
+        let (_, open) = run(&other);
+        ing.flush_turn("s", &mut open.unwrap(), &mut rep);
+        assert_eq!(rep.finished.len(), 1, "부모가 없으면 기다릴 까닭이 없다");
+    }
+
+    /// Claude 세션이 어느 API 로 돌았나 — Anthropic 기본 API 표시가 있어야만 `anthropic`(응답 요약 대상)
+    #[test]
+    fn claude_api_evidence_is_recorded_conservatively() {
+        let patch_of = |lines: &[Value]| {
+            let mut st = FileState::fresh("s".into(), 0, 0, false, false);
+            st.primed = true;
+            let (mut closed, mut patch, mut pos) = (Vec::new(), SessionPatch::default(), 0u64);
+            for l in lines {
+                let raw = serde_json::to_vec(l).unwrap();
+                feed(&mut st, pos, &raw, &mut closed, &mut patch);
+                pos += raw.len() as u64 + 1;
+            }
+            patch.provider
+        };
+        let line = |model: &str, id: &str, req: &str| {
+            json!({"type":"assistant","timestamp":"2026-10-03T01:00:05.000Z","requestId":req,
+                   "message":{"id":id,"model":model,"content":[{"type":"text","text":"끝"}],"usage":{"output_tokens":1}}})
+        };
+        let u = human("u1", "2026-10-03T01:00:00.000Z", "해 줘");
+        let first = line("claude-opus-5-5", "msg_01AbC", "req_011Xyz");
+        assert_eq!(patch_of(&[u.clone(), first.clone()]).as_deref(), Some("anthropic"));
+        assert_eq!(patch_of(&[u.clone(), line("claude-opus-5-5", "msg_bdrk_01AbC", "req_1")]).as_deref(), Some("bedrock"));
+        assert_eq!(patch_of(&[u.clone(), line("claude-sonnet-5@20260101", "msg_vrtx_01AbC", "req_1")]).as_deref(), Some("vertex"));
+        assert_eq!(patch_of(&[u.clone(), line("us.anthropic.claude-opus-5-5-v1:0", "msg_01AbC", "req_1")]).as_deref(), Some("other"), "Bedrock 꼴 모델 이름");
+        assert_eq!(patch_of(&[u.clone(), line("glm-4.6", "msg_01AbC", "req_1")]).as_deref(), Some("other"), "ANTHROPIC_BASE_URL 로 다른 회사 모델");
+        assert_eq!(patch_of(&[u.clone(), line("claude-opus-5-5", "chatcmpl-1", "req_1")]).as_deref(), Some("other"), "다른 꼴의 메시지 ID");
+        assert_eq!(patch_of(&[u.clone(), line("claude-opus-5-5", "msg_01AbC", "")]).as_deref(), Some("other"), "요청 ID 가 없으면 모른다");
+        assert_eq!(patch_of(&[u.clone(), line("<synthetic>", "x", "")]), None, "합성 줄은 표시가 아니다");
+        // 한 번이라도 기본 API 가 아니면 그것이 남는다(보수적으로)
+        assert_eq!(patch_of(&[u.clone(), line("claude-opus-5-5", "msg_bdrk_1", "req_1"), first.clone()]).as_deref(), Some("bedrock"));
+        // 저장 — 다음에 읽은 묶음이 anthropic 이어도 앞서 남은 다른 API 표시를 덮지 않는다(Codex 는 마지막 값)
+        let ing = ingestor();
+        let path = std::path::Path::new("/w/s.jsonl");
+        let p = |v: &str| SessionPatch { provider: Some(v.into()), ..Default::default() };
+        ing.upsert_session("c", path, &p("bedrock"), false);
+        ing.upsert_session("c", path, &p("anthropic"), false);
+        ing.upsert_session("x", path, &p("ollama"), true);
+        ing.upsert_session("x", path, &p("openai"), true);
+        ing.upsert_session("a", path, &p("anthropic"), false);
+        ing.upsert_session("a", path, &SessionPatch::default(), false);
+        let get = |id: &str| -> Option<String> { ing.conn.query_row("SELECT provider FROM session WHERE id = ?1", [id], |r| r.get(0)).unwrap() };
+        assert_eq!((get("c").as_deref(), get("x").as_deref(), get("a").as_deref()), (Some("bedrock"), Some("openai"), Some("anthropic")));
+    }
+
     #[test]
     fn new_prompt_closes_previous() {
         let (closed, open) = run(&[
@@ -2782,7 +4232,7 @@ mod tests {
                    "message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],
                    "usage":{"output_tokens":5}}}),
             queued("2026-09-24T01:05:00.000Z", "q1", "prompt", "human", "키체인뭐야? 이게 왜 필요해?"),
-            queued("2026-09-24T01:05:30.000Z", "q2", "prompt", "peer", "<cross-session-message from=\"uds:/tmp/x.sock\" from-name=\"mini-01\">알려 드려요</cross-session-message>"),
+            queued("2026-09-24T01:05:30.000Z", "q2", "prompt", "peer", "<cross-session-message from=\"uds:/tmp/x.sock\" from-name=\"session-b\">알려 드려요</cross-session-message>"),
             json!({"type":"assistant","timestamp":"2026-09-24T01:06:00.000Z","requestId":"r2",
                    "message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"키체인은 macOS 비밀번호 금고입니다."},
                    {"type":"tool_use","id":"t2","name":"Bash","input":{"command":"ls"}}],"usage":{"output_tokens":9}}}),
@@ -2806,7 +4256,7 @@ mod tests {
         assert_eq!(main.response.as_deref(), Some("중계 완성"));
         let asks: Vec<_> = main.steps.iter().filter(|s| s.kind == "ask").collect();
         assert_eq!(asks.len(), 2);
-        assert_eq!(asks[1].name.as_deref(), Some("mini-01"));
+        assert_eq!(asks[1].name.as_deref(), Some("session-b"));
         assert_eq!(main.task_notes, 1);
     }
 
@@ -2896,6 +4346,26 @@ mod tests {
         let o = open.unwrap();
         assert!(!o.side);
         assert_eq!(o.prompt_text, "새 요청");
+    }
+
+    /// 세션 설정의 바로 넣기가 터미널에 친 `/model 이름`·`/effort 값` 은 도는 동안(등록부 idle 5초 규칙 전)에도 숨긴다 — 목록에 "진행 중"이
+    /// 잠깐 떴다 사라지지 않게. 모델을 부르는 다른 명령(인자 있는 사용자 명령)은 전처럼 보인다.
+    /// 변이 검사: `LOCAL_SETTING_CMDS` 를 빈 목록으로 하면 앞 두 줄이 빨개진다
+    #[test]
+    fn local_setting_commands_are_hidden_while_they_run() {
+        let secs = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let mut ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES ('s')", []).unwrap();
+        ing.live.insert("s".into(), Live { alive: true, status: Some("idle".into()), ..Default::default() });
+        for (uuid, name, args, hidden) in [("m1", "model", "haiku", 1), ("e1", "effort", "high", 1), ("r1", "review", "main", 0)] {
+            let cmd = format!("<command-name>/{name}</command-name>\n<command-message>{name}</command-message>\n<command-args>{args}</command-args>");
+            let (_, open) = run(&[human(uuid, &secs(-1), &cmd)]);
+            let mut t = open.unwrap();
+            ing.flush_turn("s", &mut t, &mut Report::default());
+            let row: (String, i64) =
+                ing.conn.query_row("SELECT status, hidden FROM turn WHERE prompt_uuid = ?1", params![uuid], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(row, ("running".into(), hidden), "/{name}");
+        }
     }
 
     /// 꺼진 세션에 입력창으로 보낸 말(`claude --bg --resume`) — 모델이 아직 한 마디도 안 한 동안은 끝난 것이 아니다.
@@ -3154,7 +4624,7 @@ mod tests {
                    "promptSource":"system","message":{"role":"user","content":wake}}),
             // 터미널에 보이라고 답 첫머리에 옮겨 적은 받은 말 — 앱에는 요청이 따로 있으니 뗀다
             json!({"type":"assistant","timestamp":"2026-09-24T01:10:03.000Z","requestId":"r2",
-                   "message":{"content":[{"type":"text","text":"> 📥 AI Inbox 앱에서 보낸 사용자 메시지\n>\n> 이어서 배포해 줘\n\n배포합니다."}],"usage":{"output_tokens":1}}}),
+                   "message":{"content":[{"type":"text","text":"> 📥 Conoti AI 앱에서 보낸 사용자 메시지\n>\n> 이어서 배포해 줘\n\n배포합니다."}],"usage":{"output_tokens":1}}}),
             json!({"type":"assistant","timestamp":"2026-09-24T01:10:09.000Z","requestId":"r3",
                    "message":{"content":[{"type":"text","text":"> 📥 인용은 첫 글만 뗀다\n\n배포했습니다"}],"usage":{"output_tokens":1}}}),
         ]);
@@ -3166,6 +4636,62 @@ mod tests {
         assert_eq!(o.response.as_deref(), Some("> 📥 인용은 첫 글만 뗀다\n\n배포했습니다"));
     }
 
+    /// 0.11 이하(옛 이름 AI Inbox)가 남긴 기록을 새 판이 다시 읽어도(PARSER_VERSION 17 백필) 새 머리말과 같은 출처·본문으로 —
+    /// 입력창·예약 말은 머리말을 떼고 `inbox`·`sched`, 폰 답은 머리말을 남겨 앱 발송으로, 옛 대기 훅 안내로 깨운 말도 새 요청
+    #[test]
+    fn legacy_ai_inbox_records_read_like_new_ones() {
+        use crate::conoti::{LEGACY_INBOX_HEADER, LEGACY_REPLY_HEADER, LEGACY_SCHED_HEADER};
+        let legacy_note = "사용자가 AI Inbox(데스크톱 앱·폰)에서 이 세션에 보낸 다음 지시입니다 — 훅 오류가 아닙니다.";
+        let wake = format!(
+            "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n<system-reminder>\nStop hook blocking error from command \"Stop\": {legacy_note}\n\n{LEGACY_INBOX_HEADER}\n\n옛 대기 훅 말\n</system-reminder>"
+        );
+        let (closed, open) = run(&[
+            human("u1", "2026-09-20T01:00:00.000Z", &format!("{LEGACY_INBOX_HEADER}\n\n옛 입력창 말")),
+            said("2026-09-20T01:00:05.000Z", "하나"),
+            human("u2", "2026-09-20T01:01:00.000Z", &format!("{LEGACY_SCHED_HEADER}\n\n옛 예약 말")),
+            said("2026-09-20T01:01:05.000Z", "둘"),
+            human("u3", "2026-09-20T01:02:00.000Z", &format!("{LEGACY_REPLY_HEADER}\n요청: 빌드\n\n옛 폰 답")),
+            said("2026-09-20T01:02:05.000Z", "셋"),
+            json!({"type":"user","uuid":"w1","timestamp":"2026-09-20T01:03:00.000Z","origin":{"kind":"task-notification"},
+                   "promptSource":"system","message":{"role":"user","content":wake}}),
+            said("2026-09-20T01:03:03.000Z", &format!("> 📥 {LEGACY_INBOX_HEADER}\n>\n> 옛 대기 훅 말\n\n받았습니다.")),
+        ]);
+        let got: Vec<(&str, &str, bool)> = closed.iter().map(|t| (t.origin.as_str(), t.prompt_text.as_str(), t.from_app())).collect();
+        assert_eq!(got[0], ("inbox", "옛 입력창 말", true));
+        assert_eq!(got[1], ("sched", "옛 예약 말", true));
+        assert!(got[2].1.starts_with(LEGACY_REPLY_HEADER) && got[2].2, "폰 답은 머리말을 남기고(화면·문서가 푼다) 앱 발송으로 본다: {:?}", got[2]);
+        let o = open.unwrap();
+        assert_eq!((o.origin.as_str(), o.prompt_text.as_str()), ("inbox", "옛 대기 훅 말"));
+        assert_eq!(o.understanding.as_deref(), Some("받았습니다."), "옛 머리말 인용도 첫 글에서 뗀다");
+    }
+
+    /// 답 없이 끝난 폰 답의 늦은 알림(`notify_deferred` 의 SQL LIKE 두 조건) — 새·옛 머리말 모두, 터미널 말은 아님
+    #[test]
+    fn unanswered_phone_reply_is_found_with_either_header() {
+        let mut ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES ('s')", []).unwrap();
+        let at = (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let prompts = [
+            format!("{}\n요청: 빌드\n\n새 답", crate::conoti::REPLY_HEADER),
+            format!("{}\n요청: 빌드\n\n옛 답", crate::conoti::LEGACY_REPLY_HEADER),
+            "터미널에서 친 말".to_string(),
+        ];
+        for (i, p) in prompts.iter().enumerate() {
+            ing.conn
+                .execute(
+                    "INSERT INTO turn (session_id, prompt_uuid, seq, prompt_at, prompt_text, status, origin) VALUES ('s', ?1, ?2, ?3, ?4, 'done', 'human')",
+                    params![format!("p{i}"), i as i64 + 1, at, p],
+                )
+                .unwrap();
+        }
+        let mut rep = Report::default();
+        ing.notify_deferred(&mut rep);
+        let mut ids: Vec<i64> = rep.finished.iter().map(|f| f.turn_id).collect();
+        ids.sort();
+        let want: Vec<i64> = ing.conn.prepare("SELECT id FROM turn WHERE prompt_uuid IN ('p0', 'p1') ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        assert_eq!(ids, want);
+    }
+
     #[test]
     fn typed_prompt_keeps_echo_like_quote() {
         let (_, open) = run(&[
@@ -3175,4 +4701,325 @@ mod tests {
         ]);
         assert_eq!(open.unwrap().response.as_deref(), Some("> 📥 받은 글\n\n끝"));
     }
+
+    /// 모델이 부탁을 어기고 보낸 민감 값을 응답에 다시 적어도 이 앱의 DB 에는 가린 채로 남는다(값 목록은 메모리에만)
+    #[test]
+    fn echoed_secret_values_are_masked_before_saving() {
+        use crate::prompt::{compose_answer, Answer, QKind, Question};
+        let sid = "t24-secret-echo";
+        let ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES (?1)", params![sid]).unwrap();
+        let qs = [Question { text: "계좌 번호는?".into(), kind: QKind::Text, options: vec![], required: true, secret: true }];
+        let body = compose_answer(&qs, &[Answer { text: Some("110-234-567890".into()), ..Default::default() }]);
+        crate::prompt::remember_secrets(sid, &body);
+        let (mut closed, _) = run_state(&[
+            human("u1", "2026-10-03T01:00:00.000Z", &crate::conoti::wrap_desk(&body)),
+            json!({"type":"assistant","timestamp":"2026-10-03T01:00:05.000Z","requestId":"r1",
+                   "message":{"content":[{"type":"text","text":"계좌 110-234-567890 로 정산 설정을 마쳤습니다."}],"usage":{"output_tokens":1}}}),
+            human("u2", "2026-10-03T01:05:00.000Z", "다음"),
+        ]);
+        let mut rep = Report::default();
+        for acc in closed.iter_mut() {
+            ing.flush_turn(sid, acc, &mut rep);
+        }
+        let (p, r): (String, String) =
+            ing.conn.query_row("SELECT prompt_text, response_text FROM turn WHERE prompt_uuid = 'u1'", [], |x| Ok((x.get(0)?, x.get(1)?))).unwrap();
+        assert!(!p.contains("110-234-567890"), "보낸 말: {p}");
+        assert!(!r.contains("110-234-567890"), "응답에 다시 적힌 값을 가리지 않았다: {r}");
+        assert!(r.contains("정산 설정을 마쳤습니다"), "다른 글은 그대로: {r}");
+        let step: String = ing.conn.query_row("SELECT text FROM turn_step WHERE kind = 'text' LIMIT 1", [], |x| x.get(0)).unwrap();
+        assert!(!step.contains("110-234-567890"), "과정 절로 민감 값이 새었다: {step}");
+    }
+    #[test]
+    fn queued_sensitive_answer_masks_both_parent_and_reply_without_touching_next_request() {
+        use crate::prompt::{compose_answer, Answer, QKind, Question};
+        let sid = "t25-queued-secret";
+        let ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES (?1)", params![sid]).unwrap();
+        let qs = [Question { text:"계좌는?".into(), kind:QKind::Text, options:vec![], required:true, secret:true }];
+        let body = compose_answer(&qs, &[Answer { text:Some("110-234-567890".into()), ..Default::default() }]);
+        crate::prompt::remember_secrets(sid, &body);
+        let lines = [
+            human("u1", "2026-10-03T01:00:00.000Z", "계속 작업"),
+            said("2026-10-03T01:00:01.000Z", "먼저 살펴봅니다."),
+            queued("2026-10-03T01:00:02.000Z", "q1", "prompt", "human", &crate::conoti::wrap_desk(&body)),
+            json!({"type":"assistant","timestamp":"2026-10-03T01:00:03.000Z","requestId":"t25-after","message":{"content":[{"type":"tool_use","id":"tool-x","name":"Write","input":{"file_path":"/tmp/110-234-567890/result.txt","content":"값 110-234-567890"}}]}}),
+            said("2026-10-03T01:00:04.000Z", "계좌 110-234-567890 설정했습니다."),
+            human("u2", "2026-10-03T01:01:00.000Z", "이제 다른 조회"),
+            said("2026-10-03T01:01:01.000Z", "정상 조회 110-234-567890"),
+            human("u3", "2026-10-03T01:02:00.000Z", "끝"),
+        ];
+        let mut st = FileState::fresh(sid.into(),0,0,false,false); st.primed = true;
+        let mut closed = Vec::new(); let mut patch = SessionPatch::default(); let mut pos = 0;
+        for line in lines { let raw=serde_json::to_vec(&line).unwrap(); feed(&mut st,pos,&raw,&mut closed,&mut patch); pos+=raw.len() as u64+1; }
+        let mut rep = Report::default();
+        for acc in &mut closed { ing.flush_turn(sid, acc, &mut rep); }
+        let strings: Vec<String> = ing.conn.prepare("SELECT COALESCE(response_text,'') || COALESCE(understanding,'') || prompt_text FROM turn WHERE prompt_uuid IN ('u1','q1')").unwrap()
+            .query_map([], |r|r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(strings.len(),2);
+        for text in strings { assert!(!text.contains("110-234-567890"), "부모/답 카드 유출: {text}"); }
+        let step: Vec<String> = ing.conn.prepare("SELECT COALESCE(s.name,'') || s.text FROM turn_step s JOIN turn t ON s.turn_id=t.id WHERE t.prompt_uuid IN ('u1','q1')").unwrap()
+            .query_map([], |r|r.get(0)).unwrap().map(Result::unwrap).collect();
+        for text in step { assert!(!text.contains("110-234-567890"), "과정 유출: {text}"); }
+        let paths: Vec<String> = ing.conn.prepare("SELECT path FROM turn_file").unwrap().query_map([], |r|r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert!(paths.iter().all(|p|!p.contains("110-234-567890")), "태그 재료/경로 유출: {paths:?}");
+        let normal: String = ing.conn.query_row("SELECT response_text FROM turn WHERE prompt_uuid='u2'",[],|r|r.get(0)).unwrap();
+        assert_eq!(normal,"정상 조회 110-234-567890", "다음 정상 요청은 덮어쓰지 않는다");
+    }
+
+    #[test]
+    fn identical_masked_answers_keep_separate_echo_values() {
+        use crate::prompt::{compose_answer, Answer, QKind, Question};
+        let sid="t25-separate-values"; let ing=ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES (?1)",params![sid]).unwrap();
+        let qs=[Question { text:"계좌는?".into(),kind:QKind::Text,options:vec![],required:true,secret:true }];
+        let a=compose_answer(&qs,&[Answer {text:Some("110-234-567890".into()),..Default::default()}]);
+        let b=compose_answer(&qs,&[Answer {text:Some("220-345-678901".into()),..Default::default()}]);
+        crate::prompt::remember_secrets(sid,&a); crate::prompt::remember_secrets(sid,&b);
+        let lines=[human("a","2026-10-03T01:00:00.000Z",&crate::conoti::wrap_desk(&a)),said("2026-10-03T01:00:01.000Z","110-234-567890 설정"),
+            human("b","2026-10-03T01:01:00.000Z",&crate::conoti::wrap_desk(&b)),said("2026-10-03T01:01:01.000Z","이전 조회 110-234-567890 · 이번 계좌 220-345-678901"),human("c","2026-10-03T01:02:00.000Z","끝")];
+        let mut st=FileState::fresh(sid.into(),0,0,false,false); st.primed=true; let mut closed=Vec::new(); let mut patch=SessionPatch::default();
+        for (i,l) in lines.iter().enumerate() {feed(&mut st,i as u64,&serde_json::to_vec(l).unwrap(),&mut closed,&mut patch);}
+        for acc in &mut closed {ing.flush_turn(sid,acc,&mut Report::default());}
+        let text:String=ing.conn.query_row("SELECT response_text FROM turn WHERE prompt_uuid='b'",[],|r|r.get(0)).unwrap();
+        assert_eq!(text,"이전 조회 110-234-567890 · 이번 계좌 ●●●●");
+    }
+
+    #[test]
+    fn codex_busy_sensitive_answer_masks_parent_and_reply() {
+        use crate::prompt::{compose_answer, Answer, QKind, Question};
+        let sid="t25-codex-echo"; let ing=ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES (?1)",params![sid]).unwrap();
+        let qs=[Question {text:"계좌는?".into(),kind:QKind::Text,options:vec![],required:true,secret:true}];
+        let body=compose_answer(&qs,&[Answer {text:Some("110-234-567890".into()),..Default::default()}]);
+        crate::prompt::remember_secrets(sid,&body);
+        let event=|ty:&str, msg:&str, sec:i64|json!({"type":"event_msg","timestamp":format!("2026-10-03T01:00:{sec:02}.000Z"),"payload":{"type":ty,"message":msg}});
+        let lines=[
+            json!({"type":"session_meta","payload":{"id":sid,"cwd":"/tmp/fake","source":"cli"}}),
+            json!({"type":"event_msg","timestamp":"2026-10-03T01:00:00.000Z","payload":{"type":"task_started","turn_id":"t1"}}),
+            event("user_message","계속 작업",1),event("agent_message","먼저 살펴봅니다.",2),
+            event("user_message",&crate::conoti::wrap_desk(&body),3),
+            event("agent_message","계좌 110-234-567890 설정했습니다.",4),
+            json!({"type":"event_msg","timestamp":"2026-10-03T01:00:05.000Z","payload":{"type":"task_complete","last_agent_message":"계좌 110-234-567890 설정했습니다."}}),
+            json!({"type":"event_msg","timestamp":"2026-10-03T01:00:06.000Z","payload":{"type":"task_started","turn_id":"t2"}}),
+        ];
+        let mut st=FileState::fresh(sid.into(),0,0,false,true); st.primed=true; let mut closed=Vec::new(); let mut patch=SessionPatch::default();
+        for (i,l) in lines.iter().enumerate() {cx::feed(&mut st,i as u64,&serde_json::to_vec(l).unwrap(),&mut closed,&mut patch);}
+        assert_eq!(closed.len(),2,"부모와 작업 중 답");
+        for acc in &mut closed {ing.flush_turn(sid,acc,&mut Report::default());}
+        let strings:Vec<String>=ing.conn.prepare("SELECT COALESCE(response_text,'')||COALESCE(understanding,'')||prompt_text FROM turn").unwrap().query_map([],|r|r.get(0)).unwrap().map(Result::unwrap).collect();
+        for text in strings {assert!(!text.contains("110-234-567890"),"Codex 부모/답 메아리 유출: {text}");}
+        let steps:Vec<String>=ing.conn.prepare("SELECT text FROM turn_step").unwrap().query_map([],|r|r.get(0)).unwrap().map(Result::unwrap).collect();
+        for text in steps {assert!(!text.contains("110-234-567890"),"Codex 과정 유출: {text}");}
+    }
+
+    // ── 재리뷰 재현(고치기 전에 실패를 확인한 시험) ─────────────────────────
+
+    /// 답 카드에서 민감 답을 보낼 때 앱이 남기는 것(지금의 함수) → 보낸 답 글
+    fn echo_send(ing: &Ingestor, sid: &str, qs: &[crate::prompt::Question], ans: &[crate::prompt::Answer]) -> String {
+        let body = crate::prompt::compose_answer(qs, ans);
+        crate::prompt::save_echo_rule(&ing.conn, sid, &body, qs).unwrap();
+        body
+    }
+
+    /// 앱을 다시 켠 것처럼 — 메모리 사본을 비우고 수집기를 띄울 때처럼 DB 에서 규칙을 다시 읽는다(`Ingestor::new` 가 하는 일)
+    fn echo_restart(ing: &Ingestor, sid: &str) {
+        crate::prompt::forget_echo_rules(sid);
+        crate::prompt::load_echo_rules(&ing.conn);
+    }
+
+    /// 대화 기록 줄을 처음부터 다시 읽어 DB 에 쓴다 — 열린 요청(첫 줄 오프셋부터) 재읽기 · PARSER_VERSION 백필과 같은 길
+    fn echo_read(ing: &Ingestor, sid: &str, lines: &[Value]) {
+        let mut st = FileState::fresh(sid.into(), 0, 0, false, false);
+        st.primed = true;
+        let (mut closed, mut patch) = (Vec::new(), SessionPatch::default());
+        let mut pos = 0u64;
+        for l in lines {
+            let raw = serde_json::to_vec(l).unwrap();
+            feed(&mut st, pos, &raw, &mut closed, &mut patch);
+            pos += raw.len() as u64 + 1;
+        }
+        let mut rep = Report::default();
+        for acc in &mut closed {
+            ing.flush_turn(sid, acc, &mut rep);
+        }
+        if let Some(mut open) = st.open.take() {
+            ing.flush_turn(sid, &mut open, &mut rep);
+        }
+    }
+
+    /// 그 요청의 응답 · 이해 · 과정(이름 + 글) — 메아리가 남을 수 있는 칸 전부
+    fn echo_columns(ing: &Ingestor, uuid: &str) -> Vec<String> {
+        let (r, u): (Option<String>, Option<String>) = ing
+            .conn
+            .query_row("SELECT response_text, understanding FROM turn WHERE prompt_uuid = ?1", params![uuid], |x| Ok((x.get(0)?, x.get(1)?)))
+            .unwrap();
+        let mut out = vec![r.unwrap_or_default(), u.unwrap_or_default()];
+        let mut st = ing.conn.prepare("SELECT COALESCE(s.name, '') || ' ' || s.text FROM turn_step s JOIN turn t ON s.turn_id = t.id WHERE t.prompt_uuid = ?1").unwrap();
+        out.extend(st.query_map(params![uuid], |x| x.get::<_, String>(0)).unwrap().map(Result::unwrap));
+        out
+    }
+
+    fn echo_tool(at: &str, id: &str, input: Value) -> Value {
+        json!({"type":"assistant","timestamp":at,"requestId":format!("r-{at}"),"message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":input}],"usage":{"output_tokens":1}}})
+    }
+
+    fn echo_result(at: &str, id: &str, text: &str) -> Value {
+        json!({"type":"user","timestamp":at,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":text}]}})
+    }
+
+    /// 조사가 붙은 메아리 — 응답 · 이해 · 과정(모델 글 · 도구 설명) 어디에도 원값이 남지 않는다(고치기 전에는 "…567890으로"·"…abc123로" 를 그대로 저장했다)
+    #[test]
+    fn particle_echo_is_masked_in_every_saved_column() {
+        use crate::prompt::{Answer, QKind, Question};
+        let sid = "t26-josa-db";
+        let ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES (?1)", params![sid]).unwrap();
+        let qs = [
+            Question { text: "계좌는?".into(), kind: QKind::Text, options: vec![], required: true, secret: true },
+            Question { text: "배포 키는?".into(), kind: QKind::Text, options: vec![], required: true, secret: true },
+        ];
+        let ans = [Answer { text: Some("110-234-567890".into()), ..Default::default() }, Answer { text: Some("sk-live-abc123".into()), ..Default::default() }];
+        let body = echo_send(&ing, sid, &qs, &ans);
+        let lines = vec![
+            human("u1", "2026-10-03T01:00:00.000Z", &crate::conoti::wrap_desk(&body)),
+            said("2026-10-03T01:00:01.000Z", "계좌 110-234-567890으로 확인하겠습니다."),
+            echo_tool("2026-10-03T01:00:02.000Z", "toolu_k", json!({"command":"deploy --key sk-live-abc123","description":"키 sk-live-abc123로 배포"})),
+            echo_result("2026-10-03T01:00:03.000Z", "toolu_k", "sk-live-abc123을 썼습니다"),
+            said("2026-10-03T01:00:04.000Z", "계좌 110-234-567890으로 설정했습니다. 키는 sk-live-abc123입니다."),
+            human("u2", "2026-10-03T01:05:00.000Z", "다음"),
+        ];
+        echo_read(&ing, sid, &lines);
+        let cols = echo_columns(&ing, "u1");
+        let leaks: Vec<&String> = cols.iter().filter(|t| t.contains("110-234-567890") || t.contains("sk-live-abc123")).collect();
+        assert!(leaks.is_empty(), "원값이 남은 칸: {leaks:?}");
+        assert!(cols[0].contains("계좌 ●●●●으로 설정했습니다") && cols[0].contains("키는 ●●●●입니다"), "{}", cols[0]);
+        assert!(cols[1].contains("●●●●으로 확인하겠습니다"), "이해: {}", cols[1]);
+    }
+
+    /// 세션의 마지막 요청은 다음 요청이 올 때까지 열린 채로 남아, 앱을 다시 켜면(`source_file.offset` = 그 요청의 첫 줄) 처음부터 다시 읽힌다.
+    /// 고치기 전에는 기억(메모리)이 빈 채로 다시 써 이미 가린 응답·이해·과정을 원값으로 되돌렸다. `PARSER_VERSION` 을 올려 닫힌 요청을 다시 읽을 때도 같다
+    #[test]
+    fn reread_after_restart_keeps_echo_masked() {
+        use crate::prompt::{Answer, QKind, Question};
+        let sid = "t26-reread";
+        let ing = ingestor();
+        ing.conn.execute("INSERT INTO session (id) VALUES (?1)", params![sid]).unwrap();
+        let qs = [Question { text: "계좌는?".into(), kind: QKind::Text, options: vec![], required: true, secret: true }];
+        let ans = [Answer { text: Some("110-234-567890".into()), ..Default::default() }];
+        let body = echo_send(&ing, sid, &qs, &ans);
+        let mut lines = vec![
+            human("u1", "2026-10-03T01:00:00.000Z", &crate::conoti::wrap_desk(&body)),
+            said("2026-10-03T01:00:01.000Z", "계좌 110-234-567890 로 확인하겠습니다."),
+            echo_tool("2026-10-03T01:00:02.000Z", "toolu_e", json!({"command":"echo 110-234-567890"})),
+            echo_result("2026-10-03T01:00:03.000Z", "toolu_e", "110-234-567890"),
+            said("2026-10-03T01:00:04.000Z", "계좌 110-234-567890 로 정산을 설정했습니다."),
+        ];
+        let leak = |ing: &Ingestor| echo_columns(ing, "u1").into_iter().filter(|t| t.contains("110-234-567890")).collect::<Vec<_>>();
+        // 처음 읽기 — 열린 요청(이 세션의 마지막 요청)
+        echo_read(&ing, sid, &lines);
+        assert!(leak(&ing).is_empty(), "처음 읽기: {:?}", leak(&ing));
+        assert!(echo_columns(&ing, "u1")[0].contains("●●●●"));
+        // 앱 재시작 — 기억이 빈 채로 열린 요청의 첫 줄부터 다시 읽는다
+        echo_restart(&ing, sid);
+        echo_read(&ing, sid, &lines);
+        assert!(leak(&ing).is_empty(), "앱을 다시 켜고 열린 요청을 다시 읽어 원값으로 되돌렸다: {:?}", leak(&ing));
+        // 재시작 뒤에 붙은 응답도 가린다
+        lines.push(said("2026-10-03T01:00:09.000Z", "다시 확인: 110-234-567890 입니다."));
+        echo_restart(&ing, sid);
+        echo_read(&ing, sid, &lines);
+        assert!(leak(&ing).is_empty(), "재시작 뒤 새 응답: {:?}", leak(&ing));
+        // PARSER_VERSION 을 올린 뒤의 백필 — 닫힌 요청도 처음부터 다시 읽는다. 다음 정상 요청은 건드리지 않는다
+        lines.push(human("u2", "2026-10-03T01:05:00.000Z", "다른 조회"));
+        lines.push(said("2026-10-03T01:05:01.000Z", "정상 조회 110-234-567890"));
+        lines.push(human("u3", "2026-10-03T01:06:00.000Z", "끝"));
+        echo_restart(&ing, sid);
+        echo_read(&ing, sid, &lines);
+        assert!(leak(&ing).is_empty(), "다시 읽기(백필): {:?}", leak(&ing));
+        let normal: String = ing.conn.query_row("SELECT response_text FROM turn WHERE prompt_uuid = 'u2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(normal, "정상 조회 110-234-567890", "관련 없는 다음 요청은 가리지 않는다");
+    }
+
+    /// 앱을 다시 켤 때(`Ingestor::new`) — 수집 규칙 판이 바뀌었으면 처음부터 다시 읽게(source_file 비움) 하고, DB 의 가림 규칙을
+    /// 메모리 사본으로 읽는다. 규칙을 못 읽으면 `[민감]` 답 전부를 가리는 대체 동작이 되므로, 선택형 민감 답이 그대로 남는 것으로 규칙을 읽었음을 본다
+    #[test]
+    fn ingestor_start_loads_echo_rules_and_rereads_on_parser_bump() {
+        use crate::prompt::{compose_answer, Answer, QKind, Question};
+        paths::set_data_dir_override(std::env::temp_dir().join(format!("aiinbox-t26-start-{}", std::process::id())));
+        assert!(paths::has_data_dir_override(), "실제 데이터 폴더를 건드리지 않는다");
+        let conn = Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        let sid = "t26-start";
+        let qs = [
+            Question { text: "계좌는?".into(), kind: QKind::Text, options: vec![], required: true, secret: true },
+            Question { text: "민감 선택은?".into(), kind: QKind::Single, options: vec!["옵션-123456".into(), "B".into()], required: true, secret: true },
+        ];
+        let ans = [Answer { text: Some("110-234-567890".into()), ..Default::default() }, Answer { choice: vec!["옵션-123456".into()], ..Default::default() }];
+        let body = compose_answer(&qs, &ans);
+        crate::prompt::save_echo_rule(&conn, sid, &body, &qs).unwrap();
+        let stored: String = conn.query_row("SELECT numbers FROM echo_rule WHERE session_id = ?1", params![sid], |r| r.get(0)).unwrap();
+        assert_eq!(stored, "[1]", "질문 번호만 — 값·답 글은 DB 에 없다");
+        let dump: String = conn.query_row("SELECT session_id || body_key || numbers || created_at FROM echo_rule", [], |r| r.get(0)).unwrap();
+        assert!(!dump.contains("110-234-567890") && !dump.contains("123456"));
+        conn.execute("INSERT INTO source_file (path, session_id, size, mtime_ms, offset, skipped) VALUES ('/tmp/t26-none.jsonl', ?1, 10, 1, 5, 0)", params![sid]).unwrap();
+        db::set_meta(&conn, "parser_version", "22").unwrap();
+        crate::prompt::forget_echo_rules(sid); // 앱을 다시 켬 — 메모리 사본 없음
+        let ing = Ingestor::new(conn);
+        assert_eq!(db::get_meta(&ing.conn, "parser_version").as_deref(), Some(PARSER_VERSION));
+        assert_eq!(ing.conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM source_file", [], |r| r.get(0)).unwrap(), 0, "처음부터 다시 읽는다");
+        let mut t = "계좌 110-234-567890으로, 옵션-123456을 골랐습니다".to_string();
+        crate::prompt::echo_source(&body).unwrap().redactor(sid).apply(&mut t);
+        assert_eq!(t, "계좌 ●●●●으로, 옵션-123456을 골랐습니다", "규칙을 DB 에서 다시 읽었다");
+    }
+
+    /// Codex 기록도 다시 읽을 때 가림이 유지된다. 규칙이 없는 답 글(옛 판이 보냈거나 세션을 지운 뒤)은 `[민감]` 답 전부(선택형 포함)를,
+    /// 규칙이 있으면 민감 표시를 켠 자유 입력 칸의 답만 가린다
+    #[test]
+    fn codex_reread_and_ruleless_answers_stay_masked() {
+        use crate::prompt::{compose_answer, Answer, QKind, Question};
+        let qs = [
+            Question { text: "계좌는?".into(), kind: QKind::Text, options: vec![], required: true, secret: true },
+            Question { text: "민감 선택은?".into(), kind: QKind::Single, options: vec!["옵션-123456".into(), "B".into()], required: true, secret: true },
+        ];
+        let ans = [Answer { text: Some("110-234-567890".into()), ..Default::default() }, Answer { choice: vec!["옵션-123456".into()], ..Default::default() }];
+        let body = compose_answer(&qs, &ans);
+        let event = |ty: &str, msg: &str, sec: i64| json!({"type":"event_msg","timestamp":format!("2026-10-03T01:00:{sec:02}.000Z"),"payload":{"type":ty,"message":msg}});
+        let echo = "계좌 110-234-567890으로, 옵션-123456을 골랐습니다.";
+        for (sid, with_rule, want) in [
+            ("t26-codex-norule", false, "계좌 ●●●●으로, ●●●●을 골랐습니다."),
+            ("t26-codex-rule", true, "계좌 ●●●●으로, 옵션-123456을 골랐습니다."),
+        ] {
+            let ing = ingestor();
+            ing.conn.execute("INSERT INTO session (id) VALUES (?1)", params![sid]).unwrap();
+            if with_rule {
+                crate::prompt::save_echo_rule(&ing.conn, sid, &body, &qs).unwrap();
+            }
+            let lines = [
+                json!({"type":"session_meta","payload":{"id":sid,"cwd":"/tmp/fake","source":"cli"}}),
+                json!({"type":"event_msg","timestamp":"2026-10-03T01:00:00.000Z","payload":{"type":"task_started","turn_id":"t1"}}),
+                event("user_message", &crate::conoti::wrap_desk(&body), 1),
+                event("agent_message", echo, 2),
+                json!({"type":"event_msg","timestamp":"2026-10-03T01:00:03.000Z","payload":{"type":"task_complete","last_agent_message":echo}}),
+            ];
+            for round in 0..2 {
+                // 두 번째는 앱을 다시 켠 뒤 같은 줄을 처음부터 다시 읽는다(열린 Codex 요청)
+                crate::prompt::forget_echo_rules(sid);
+                crate::prompt::load_echo_rules(&ing.conn);
+                let mut st = FileState::fresh(sid.into(), 0, 0, false, true);
+                st.primed = true;
+                let (mut closed, mut patch) = (Vec::new(), SessionPatch::default());
+                for (i, l) in lines.iter().enumerate() {
+                    cx::feed(&mut st, i as u64, &serde_json::to_vec(l).unwrap(), &mut closed, &mut patch);
+                }
+                for acc in closed.iter_mut().chain(st.open.as_mut()) {
+                    ing.flush_turn(sid, acc, &mut Report::default());
+                }
+                let r: String = ing.conn.query_row("SELECT response_text FROM turn", [], |x| x.get(0)).unwrap();
+                assert_eq!(r, want, "{sid} {round}회");
+                let steps: Vec<String> = ing.conn.prepare("SELECT text FROM turn_step").unwrap().query_map([], |x| x.get(0)).unwrap().map(Result::unwrap).collect();
+                assert!(steps.iter().all(|t| !t.contains("110-234-567890")), "{sid} {round}회 과정: {steps:?}");
+            }
+        }
+    }
+
 }

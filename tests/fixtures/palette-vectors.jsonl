@@ -1,0 +1,17 @@
+{"note":"초성만","q":"ㅅㅈ","has":["s:b"],"mark":{"s:b":"설정"}}
+{"note":"입력기 중간(설 + ㅈ)","q":"설ㅈ","has":["s:b","c:settings"],"mark":{"s:b":"설정","c:settings":"설정"}}
+{"note":"받침으로 붙든 마지막 글자(세션을 치는 중 '셋')","q":"셋","has":["s:a","c:find"],"mark":{"s:a":"세션"}}
+{"note":"겹받침(닭 → 달ㄱ)","q":"닭","has":["s:e"],"mark":{"s:e":"달걀"}}
+{"note":"대소문자 무시","q":"orbit","has":["s:c"],"mark":{"s:c":"Orbit"}}
+{"note":"본문 미리보기에서만 — 조각을 보인다","q":"0.6초","has":["s:c"],"snippet":["s:c"]}
+{"note":"묻는 줄도 본문","q":"다음 단계","has":["s:c"],"snippet":["s:c"]}
+{"note":"낱말 AND — 부제와 제목","q":"ai-inbox 개편","has":["s:b"],"not":["s:a","s:d"]}
+{"note":"띄어쓰기를 뺀 질의","q":"새작업","has":["c:new-task"],"mark":{"c:new-task":"새 작업"}}
+{"note":"부제(브랜치)","q":"fix/pay","has":["s:d"]}
+{"note":"동의어로만 — via","q":"pin","has":["c:session-pin"],"via":["c:session-pin"]}
+{"note":"초성 — 단축키","q":"ㄷㅊㅋ","has":["c:keys"],"mark":{"c:keys":"단축키"}}
+{"note":"설정 항목","q":"알림","has":["set:notify"],"mark":{"set:notify":"알림"}}
+{"note":"제목 맨 앞이 본문보다 먼저","q":"결제","has":["s:d","s:f"],"before":[["s:d","s:f"]]}
+{"note":"없음","q":"없는낱말xyz","total":0}
+{"note":"빈 질의 — 명령과 최근 세션만, 설정 없음","q":"","has":["c:new-task","s:a"],"not":["set:notify","body"]}
+{"note":"NFD 로 온 프로젝트 이름도 NFC 질의로","q":"한글폴더","has":["s:g"]}

@@ -1,0 +1,10 @@
+{"ev":"beforeinput","ts":2335,"isComposing":false,"inputType":"insertText","data":"ㅅ","value":""}
+{"ev":"input","ts":2336,"isComposing":false,"inputType":"insertText","data":"ㅅ","value":"ㅅ"}
+{"ev":"keydown","ts":2326,"key":"ㅅ","code":"KeyT","keyCode":229,"isComposing":false,"value":"ㅅ"}
+{"ev":"keyup","ts":2336,"key":"ㅅ","code":"KeyT","keyCode":84,"isComposing":false,"value":"ㅅ"}
+{"ev":"beforeinput","ts":2999,"isComposing":false,"inputType":"insertReplacementText","data":"ㅅ","value":"ㅅ"}
+{"ev":"input","ts":2999,"isComposing":false,"inputType":"insertReplacementText","data":"ㅅ","value":"ㅅ"}
+{"ev":"keydown","ts":2994,"key":"Enter","code":"Enter","keyCode":13,"isComposing":false,"value":"ㅅ"}
+{"ev":"keyup","ts":3005,"key":"Enter","code":"Enter","keyCode":13,"isComposing":false,"value":"ㅅ"}
+{"ev":"keydown","ts":3664,"key":"Enter","code":"Enter","keyCode":13,"isComposing":false,"value":"ㅅ"}
+{"ev":"keyup","ts":3676,"key":"Enter","code":"Enter","keyCode":13,"isComposing":false,"value":"ㅅ"}

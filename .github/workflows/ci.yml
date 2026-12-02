@@ -1,9 +1,14 @@
 name: CI
 
+# 이 워크플로는 돌지 않는다 — 시험은 로컬 릴리스 절차에서 맥으로 돌린다(release.yml 머리말 · scripts/build-app.sh 등).
+#
+# 0.12.x 까지는 main 푸시·PR 마다 macOS·Windows 러너가 아래 시험을 돌렸다. 0.13.0 부터 푸시·PR 이 러너를 띄우지 않게
+# 수동 실행(workflow_dispatch)만 남기고 잡을 `if: false` 로 둔다(러너를 잡지 않는다 — 수동으로 실행해도 분을 쓰지 않는다).
+# 같은 시험을 로컬에서: npm ci · npx tsc --noEmit · npm run build · npm test · python3 scripts/assert-no-dev.py dist ·
+#   (cd src-tauri && cargo test --locked [--features p2p | dev-server | p2p,dev-server])
+# 잡 내용은 다시 켤 때를 위해 그대로 둔다 — 켜려면 아래 `if: ${{ false }}` 를 지우고 on: 에 push·pull_request 를 되살린다.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,6 +19,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ false }}
     strategy:
       fail-fast: false
       matrix:
@@ -38,5 +44,23 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
       - run: npx tsc --noEmit
       - run: npm run build
+      # 기본 화면 묶음에는 개발 서버 선택 화면이 없다(scripts/assert-no-dev.py — 릴리스 워크플로와 같은 검사)
+      - run: |
+          PY=python3; "$PY" -c 'import sys' 2>/dev/null || PY=python
+          "$PY" scripts/assert-no-dev.py dist
+        shell: bash
+        # Windows 러너의 콘솔 인코딩으로 한국어 안내를 찍다 UnicodeEncodeError 가 나지 않게(스크립트도 UTF-8 로 다시 연다)
+        env:
+          PYTHONUTF8: "1"
       - run: cargo test --locked
         working-directory: src-tauri
+      # 직접 연결(빌드 기능 p2p, 기본 꺼짐)을 켠 빌드도 같은 시험을 돈다 — 꺼진 빌드와 두 벌
+      - run: cargo test --locked --features p2p
+        working-directory: src-tauri
+      # 내부 시험 빌드 구성(개발 서버 선택 — 기본 꺼짐)도 두 OS 에서 컴파일·시험한다. 공개 릴리스는 이 기능을 켜지 않는다
+      - run: cargo test --locked --features dev-server
+        working-directory: src-tauri
+      # 두 기능을 함께 켠 구성(기능 사이의 cfg 교차) — OS 별 코드는 위 세 구성이 두 OS 에서 보므로 Windows 러너 시간을 아끼려고 macOS 만
+      - run: cargo test --locked --features p2p,dev-server
+        working-directory: src-tauri
+        if: runner.os == 'macOS'

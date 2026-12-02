@@ -24,7 +24,7 @@ export function attUrl(id: string, size: AttSize): Promise<string> {
       const old = order.shift()!;
       const q = cache.get(old);
       cache.delete(old);
-      q?.then((u) => URL.revokeObjectURL(u)).catch(() => {});
+      q?.then((u) => URL.revokeObjectURL(u)).catch(() => {}); // 무시 — 이미지를 못 받았으면(실패한 약속) 풀 주소도 없다
     }
   }
   return p;
@@ -34,7 +34,7 @@ export function attUrl(id: string, size: AttSize): Promise<string> {
 export function forgetAtt(id: string) {
   for (const size of ["thumb", "view", "orig"] as AttSize[]) {
     const key = `${size}:${id}`;
-    cache.get(key)?.then((u) => URL.revokeObjectURL(u)).catch(() => {});
+    cache.get(key)?.then((u) => URL.revokeObjectURL(u)).catch(() => {}); // 무시 — 이미지를 못 받았으면(실패한 약속) 풀 주소도 없다
     cache.delete(key);
   }
 }
@@ -218,6 +218,8 @@ export interface DraftAtt {
 /** 세션을 오가도 붙인 이미지가 남게(앱을 끄면 사라진다) */
 const drafts = new Map<string, DraftAtt[]>();
 let seq = 0;
+/** 그 입력칸에 붙여 두고 보내지 않은 첨부가 있나 */
+export const hasAttachDraft = (key: string) => (drafts.get(key)?.length ?? 0) > 0;
 
 export function useAttachDraft(draftKey: string, toast: (m: string) => void) {
   const [items, setItemsRaw] = useState<DraftAtt[]>(() => drafts.get(draftKey) ?? []);

@@ -1,21 +1,51 @@
-MIT License
+Conoti AI — 이용 조건 요약 / License summary
 
-Copyright (c) 2026 YeoJeongHun
+Copyright (c) 2026 ELD
+All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. 저작권. 이 저장소의 소스 코드와 Conoti AI 0.12.0 이상의 설치 파일(앱 안 업데이트로 받는 같은 앱 포함)은
+   ELD 의 저작물입니다. 소스 코드는 ELD 의 서면 허락 없이 복제·수정·배포할 수 없습니다(5항의 MIT 배포분은 제외).
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. 설치 파일 이용. 누구나 설치 파일을 무료로, 개인 용도와 업무 용도로 설치하고 실행할 수 있습니다.
+   역공학, 수정판 배포, ELD 의 서면 동의 없는 재배포·판매·대여는 허용되지 않습니다. 공식 릴리스 페이지 링크를
+   공유하는 것과, 사용자가 속한 조직 안에서 그 구성원이 쓰도록 변경 없이 배포하는 것은 허용됩니다.
+   전체 조건은 이용 조건 TERMS.md 를 따르며, 이 파일은 그 요약입니다. 둘이 다르면 TERMS.md 가 우선합니다.
+   https://github.com/YeoJeongHun1/conoti-ai/blob/main/TERMS.md
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. 보증 없음과 책임 제한. 앱은 "있는 그대로" 제공되며 어떤 보증도 하지 않습니다. ELD 는 법이 허용하는 범위에서
+   간접·특별·결과적 손해, 데이터 손실, 영업 손실에 책임지지 않으며, 직접 손해에 대한 책임도 법이 허용하는 최대
+   범위에서 제한됩니다. 다만 ELD 의 고의 또는 중대한 과실로 인한 손해와, 법이 제한을 허용하지 않는 책임은
+   이 조항으로 제한되지 않습니다.
+
+4. 오픈소스 구성요소. 앱에는 오픈소스 구성요소가 들어 있으며, 각 구성요소는 자기 라이선스를 따릅니다.
+   이름·버전·라이선스·저작권 고지와 라이선스 본문은 릴리스마다 첨부하는 THIRD-PARTY-NOTICES.md 에 있습니다.
+   이 조건의 제한은 그 라이선스가 주는 권리를 줄이지 않습니다. MPL-2.0 구성요소는 수정 없이 사용하며,
+   그 소스 코드는 같은 파일의 각 항목에 적힌 원본 주소에서 받을 수 있습니다.
+
+5. 0.10.1 까지의 MIT 배포분. 이전 이름 AI Inbox 의 0.10.1 까지의 판과 그 소스는 MIT 라이선스로 배포되었으며
+   그대로 MIT 라이선스를 따릅니다. 이 파일은 그 허락을 바꾸거나 철회하지 않습니다. 그 판의 허락 문구는
+   v0.10.1 태그의 LICENSE 파일에 있습니다.
+
+6. 준거법과 관할. 이 조건은 대한민국 법에 따라 해석되며, 분쟁의 관할은 법률이 정하는 법원에 따릅니다.
+
+Claude·Claude Code 는 Anthropic 의, OpenAI·Codex 는 OpenAI 의 상표이며, 이 앱은 두 회사와 관계가 없습니다.
+
+-----------------------------------------------------------------------------
+English summary (the Korean text above prevails)
+
+1. The source code in this repository and the Conoti AI 0.12.0 and later binaries (including the same app received
+   through in-app updates) are works of ELD. The source code may not be copied, modified or distributed without ELD's
+   written permission, except for the MIT-licensed part described in item 5.
+2. The binaries may be installed and run free of charge for personal and business use. Reverse engineering, modified
+   builds, and redistribution, sale or rental without ELD's written permission are not permitted. Sharing a link to
+   the official release page, and unmodified distribution within your organization for use by its members, are
+   permitted. The full terms are in TERMS.md (link above); if this summary and TERMS.md differ, TERMS.md prevails.
+3. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. Liability is limited to the
+   maximum extent permitted by law; this does not limit liability for willful misconduct or gross negligence, or
+   liability that cannot be limited by law.
+4. Third-party open-source components are governed by their own licenses; see THIRD-PARTY-NOTICES.md attached to
+   each release. These terms do not restrict the rights those licenses grant. MPL-2.0 components are used
+   unmodified; their source code is available at the origin listed for each entry in that file.
+5. Versions through 0.10.1 (formerly AI Inbox) and their source were distributed under the MIT License and remain
+   so; this file does not change or revoke that grant. See the LICENSE file at tag v0.10.1.
+6. These terms are governed by the laws of the Republic of Korea.

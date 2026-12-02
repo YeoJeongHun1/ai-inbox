@@ -1,0 +1,17 @@
+/* 사이드바 프로젝트별 묶음 — 토글 단추 켬 표시 · 줄의 브랜치. App.css 와 나눠 둔다(같은 토큰만 쓴다) */
+.side-head .bar-btn.group-btn.on {
+  color: var(--brand-ink);
+  background: var(--wood);
+}
+.session .s-branch {
+  flex: none;
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--ink-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 0 4px;
+}

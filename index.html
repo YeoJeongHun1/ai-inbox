@@ -1,12 +1,19 @@
 <!doctype html>
-<html lang="ko">
+<!-- 스크립트가 그리기 전 한순간도 흰 바탕이 보이지 않게 — html 바탕은 앱 종이색(tokens.css --paper)이고,
+     head 의 theme-boot.js 가 저장된 테마(시스템 따라가기·라이트·다크)를 풀어 첫 그림 전에 data-scheme 과 바탕색을 바꾼다(다크면 짙은 종이색).
+     body 에는 바탕을 두지 않는다 — 그리기 전엔 html 바탕이 보이고, 그다음엔 App.css 의 body 규칙(테마 토큰)이 칠한다.
+     <style> 태그는 쓰지 않는다: 번들이 그 태그에 nonce 를 달면 style-src 의 unsafe-inline 이 꺼져 화면의 style 속성이 막힌다.
+     인라인 스크립트도 쓰지 않는다(script-src 'self') — 그래서 같은 출처 파일(public/theme-boot.js)이다 -->
+<html lang="ko" style="background:#fffdf6">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AI Inbox</title>
+    <meta name="color-scheme" content="light dark" />
+    <script src="/theme-boot.js"></script>
+    <title>Conoti AI</title>
   </head>
 
-  <body>
+  <body style="margin:0">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

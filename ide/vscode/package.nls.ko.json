@@ -1,0 +1,5 @@
+{
+  "displayName": "Conoti AI — 터미널 세션 연결",
+  "description": "이 IDE 통합 터미널에서 도는 Claude Code 세션에 Conoti AI 데스크톱 앱이 세션 설정(/model · /effort · 권한 모드)을 바로 넣게 합니다. 이 PC 안에서만 — 앱 데이터 폴더의 본인 전용 소켓, 네트워크 없음.",
+  "cmd.status": "연결 상태 보기"
+}

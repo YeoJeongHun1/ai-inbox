@@ -46,6 +46,10 @@ pub(super) struct CxState {
     turn_activity: bool,
     /// 포크한 스레드: 이 줄 번호(`ordinal`) 앞은 부모 기록의 사본이라 버린다
     copied_until: Option<i64>,
+    /// 이번 읽기에서 본 이 앱의 `delegate_task` 호출(작업 위임 결과 알림의 기록 대조 — `codex_bind`). 파일을 다 읽은 뒤 수집기가 넘기고 비운다
+    pub calls: Vec<crate::codex_bind::Call>,
+    /// 이번 읽기에서 본 작업 위임 결과 알림 사용자 말의 요청 ID(받았는지 판정)
+    pub seen: Vec<String>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -60,12 +64,31 @@ pub(super) fn feed(st: &mut FileState, line_start: u64, raw: &[u8], closed: &mut
     if st.cx.as_ref().is_none_or(|c| c.skip) {
         return;
     }
-    let Ok(v) = serde_json::from_slice::<Value>(raw) else { return };
+    let Ok(mut v) = serde_json::from_slice::<Value>(raw) else { return };
+    // 사용자 원문은 답 지문을 얻기 전에는 가리지 않는다. 모델/도구 출력은 누적하기 전에 가린다.
+    // 작업 위임 결과 알림의 기록 대조 — 가리기 전에 이 앱의 delegate_task 호출 칸만 뗀다(요청 ID·시각 · 글은 들고 다니지 않는다)
+    let bind_call = crate::codex_bind::call_of(&v);
+    let payload = v.get("payload");
+    let event = payload.and_then(|p| p.get("type")).and_then(Value::as_str);
+    let model_output = match v.get("type").and_then(Value::as_str) {
+        Some("response_item") => event != Some("message") || payload.and_then(|p| p.get("role")).and_then(Value::as_str) != Some("user"),
+        Some("event_msg") => event != Some("user_message") && !(event == Some("item_completed") && payload.and_then(|p| p.get("item")).and_then(|i|i.get("type")).and_then(Value::as_str) == Some("UserMessage")),
+        _ => false,
+    };
+    if model_output { super::redact_active_value(st, &mut v); }
     let typ = s(&v, "type").unwrap_or("");
     if let (Some(until), Some(ord)) = (st.cx.as_ref().and_then(|c| c.copied_until), v.get("ordinal").and_then(Value::as_i64)) {
         if ord < until && typ != "session_meta" {
             return; // 포크 때 부모에서 복사해 온 줄
         }
+    }
+    if let Some(mut c) = bind_call {
+        let cx = st.cx.as_mut().expect("cx");
+        if cx.calls.len() < crate::codex_bind::MAX_PER_READ {
+            c.cwd = cx.cwd.clone();
+            cx.calls.push(c);
+        }
+        // 도구 세기 등 이 줄의 나머지 처리는 그대로
     }
     let at = s(&v, "timestamp").and_then(time::normalize);
     let null = Value::Null;
@@ -94,6 +117,10 @@ pub(super) fn feed(st: &mut FileState, line_start: u64, raw: &[u8], closed: &mut
             }
             if let Some(ver) = s(p, "cli_version").filter(|x| !x.is_empty()) {
                 patch.version = Some(ver.to_string());
+            }
+            // 이 스레드가 실제로 쓴 공급자(openai · ollama · lmstudio · azure · oss …) — 응답 요약은 openai 스레드만
+            if let Some(mp) = s(p, "model_provider").map(str::trim).filter(|x| !x.is_empty()) {
+                patch.provider = Some(text::clip(&mp.to_lowercase(), 40));
             }
             if s(p, "forked_from_id").is_some() {
                 // 포크: 부모 기록을 새 시각으로 복사해 담는다 — 그 끝 줄 번호(…history_start_ordinal) 앞은 버린다
@@ -165,6 +192,10 @@ pub(super) fn feed(st: &mut FileState, line_start: u64, raw: &[u8], closed: &mut
         }
         "task_complete" => {
             if let Some(acc) = st.open.as_mut() {
+                // 턴이 끝났는데 끝 소식이 없는 하위 — Codex 는 부모 턴 밖 하위 활동을 아직 잇지 않는다. 진행 중으로 남기지 않는다
+                for sub in acc.subs.iter_mut().filter(|x| x.status == "running") {
+                    sub.status = "unknown";
+                }
                 acc.stopped_at = at.clone().or_else(|| Some(time::now_iso()));
                 acc.active_ms = acc.active_ms.saturating_add(n(p, "duration_ms").min(7 * 86_400_000));
                 if let Some(m) = s(p, "last_agent_message").map(str::trim).filter(|m| !m.is_empty() && *m != IMPORT_MARKER) {
@@ -183,6 +214,9 @@ pub(super) fn feed(st: &mut FileState, line_start: u64, raw: &[u8], closed: &mut
         }
         "turn_aborted" => {
             if let Some(acc) = st.open.as_mut() {
+                for sub in acc.subs.iter_mut().filter(|x| x.status == "running") {
+                    sub.finish(&at, "stopped");
+                }
                 acc.interrupted_at = at.clone().or_else(|| Some(time::now_iso()));
                 let label = match s(p, "reason") {
                     None | Some("interrupted") => "사용자가 중단함".to_string(),
@@ -291,7 +325,17 @@ fn on_user(st: &mut FileState, line_start: u64, raw: &str, imgs: usize, id: Opti
     if body.is_empty() && c.slash.is_none() {
         return;
     }
+    let echo_src = crate::prompt::echo_source(&body);
     let (body, origin) = super::inbox_or(&body, "human");
+    if origin == "task" {
+        // 앱이 넣은 작업 위임 결과 알림이 이 대화의 사용자 말로 들어왔다 — 받았는지(`seen`) 판정은 수집기가 파일을 다 읽은 뒤 `codex_bind` 가
+        let cx = st.cx.as_mut().expect("cx");
+        for id in crate::codex_bind::ids_in(&body) {
+            if cx.seen.len() < crate::codex_bind::MAX_PER_READ && !cx.seen.contains(&id) {
+                cx.seen.push(id);
+            }
+        }
+    }
     let body = text::redact(&body);
     let when = at.clone().unwrap_or_else(time::now_iso);
     let need_new = match st.open.as_ref() {
@@ -314,6 +358,7 @@ fn on_user(st: &mut FileState, line_start: u64, raw: &str, imgs: usize, id: Opti
     let Some(acc) = st.open.as_mut() else { return };
     if !has_prompt {
         acc.prompt_text = body;
+        acc.echo_src = if matches!(origin, "inbox" | "sched") { echo_src.clone() } else { None };
         acc.slash = c.slash;
         acc.origin = origin.to_string();
         acc.prompt_at = when;
@@ -324,6 +369,7 @@ fn on_user(st: &mut FileState, line_start: u64, raw: &str, imgs: usize, id: Opti
         if !add.is_empty() && !acc.prompt_text.contains(add) {
             acc.prompt_text = if acc.prompt_text.is_empty() { add.to_string() } else { format!("{}\n\n{add}", acc.prompt_text.trim_end()) };
         }
+        if matches!(origin, "inbox" | "sched") { if let Some(src) = echo_src { acc.echo_follow.push(src); } }
         acc.dirty = true;
     } else {
         // 모델이 일하는 도중에 보낸 말 — 따로 한 쌍(답은 그 뒤 첫 에이전트 말)
@@ -331,11 +377,13 @@ fn on_user(st: &mut FileState, line_start: u64, raw: &str, imgs: usize, id: Opti
         acc.touch(at);
         let uuid = id.map(str::to_string).unwrap_or_else(|| format!("pos-{line_start}"));
         let mut side = TurnAcc::new(uuid, when, &Line::default(), body, c.slash, origin, None);
+        side.echo_src = if matches!(origin, "inbox" | "sched") { echo_src } else { None };
         side.codex = true;
         side.source = Some("mid-turn".into());
         side.side = true;
         side.cwd = acc.cwd.clone();
         side.branch = acc.branch.clone();
+        if let Some(src) = &side.echo_src { acc.echo_follow.push(src.clone()); }
         st.side.push(side);
     }
     st.cx.as_mut().expect("cx").turn_prompt = true;
@@ -523,14 +571,20 @@ fn on_item(st: &mut FileState, line_start: u64, item: &Value, at: &Option<String
             let path = s(item, "agent_path").unwrap_or("");
             let name = path.rsplit('/').next().filter(|x| !x.is_empty()).unwrap_or("agent").to_string();
             let key = s(item, "agent_thread_id").unwrap_or(path).to_string();
-            if s(item, "kind") == Some("started") {
-                acc.sub_by_tool.insert(key, acc.subs.len());
-                acc.subs.push(Sub { agent_type: name.clone(), description: String::new(), background: false, started_at: at.clone(), ended_at: None });
+            let kind = s(item, "kind").unwrap_or("");
+            if kind == "started" {
+                acc.sub_by_tool.insert(key.clone(), acc.subs.len());
+                let mut sub = Sub::new(name.clone(), String::new(), false, at.clone(), key.clone());
+                sub.key = Some(key);
+                acc.subs.push(sub);
                 acc.step(at, "tool", Some("Agent".into()), format!("[{name}]"));
                 *acc.tools.entry("Agent".into()).or_default() += 1;
                 acc.saw_tool = true;
             } else if let Some(&i) = acc.sub_by_tool.get(&key) {
-                acc.subs[i].ended_at = at.clone();
+                // `interacted`(부모가 말을 건넴)·`wait` 는 끝이 아니다 — 끝은 completed(끝)·interrupted(중단)·failed(실패)만
+                if let Some(st) = codex_sub_end(kind) {
+                    acc.subs[i].finish(at, st);
+                }
             }
             acc.touch(at);
         }
@@ -606,7 +660,12 @@ fn on_response_item(st: &mut FileState, p: &Value, at: &Option<String>) {
         "web_search_call" => tool(acc, at, "WebSearch", String::new()),
         "spawn_agent" => {
             let t = s(&args, "task_name").unwrap_or("agent").to_string();
-            acc.subs.push(Sub { agent_type: t.clone(), description: String::new(), background: false, started_at: at.clone(), ended_at: None });
+            // 옛 형식도 열쇠(호출 ID)를 등록한다 — 턴이 끝날 때 끝 소식이 없으면 "상태 모름"으로(진행 중 고착 막기)
+            let call = s(p, "call_id").unwrap_or("").to_string();
+            if !call.is_empty() {
+                acc.sub_by_tool.insert(call.clone(), acc.subs.len());
+            }
+            acc.subs.push(Sub::new(t.clone(), String::new(), false, at.clone(), call));
             tool(acc, at, "Agent", format!("[{t}]"));
         }
         other => {
@@ -642,6 +701,16 @@ pub(crate) fn thread_id_of(path: &std::path::Path) -> Option<String> {
     ok.then(|| id.to_ascii_lowercase())
 }
 
+/// Codex 하위 활동 종류 → 하위 줄의 끝 상태(끝이 아니면 None — started·interacted·wait 등)
+fn codex_sub_end(kind: &str) -> Option<&'static str> {
+    match kind {
+        "completed" => Some("completed"),
+        "interrupted" | "cancelled" | "canceled" => Some("stopped"),
+        "failed" | "errored" | "error" => Some("failed"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,8 +725,48 @@ mod tests {
             pos += l.len() as u64 + 1;
         }
         let skip = st.cx.as_ref().is_some_and(|c| c.skip);
-        closed.extend(st.side.drain(..));
+        closed.append(&mut st.side);
         (closed, st.open.take(), patch, skip)
+    }
+
+    /// 하위 활동 `interacted`(부모가 말을 건넴)는 끝이 아니다 · completed 만 끝 · 끝 소식 없이 턴이 끝나면 "상태 모름" ·
+    /// 중단된 턴의 하위는 중단 · 옛 형식 spawn_agent 도 열쇠를 등록한다(필드 구조만 흉내 낸 합성 줄)
+    #[test]
+    fn subagent_activity_interacted_is_not_the_end() {
+        let act = |t: &str, kind: &str, id: &str| {
+            format!(r#"{{"timestamp":"{t}","type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"SubAgentActivity","agent_path":"/root/w","agent_thread_id":"{id}","kind":"{kind}"}}}}}}"#)
+        };
+        let start = r#"{"timestamp":"2026-01-01T00:00:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}"#;
+        let user = r#"{"timestamp":"2026-01-01T00:00:01.100Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"둘로 나눠 조사"}]}}}"#;
+        let a1 = act("2026-01-01T00:00:02.000Z", "started", "th-a");
+        let b1 = act("2026-01-01T00:00:02.100Z", "started", "th-b");
+        let a2 = act("2026-01-01T00:00:03.000Z", "interacted", "th-a");
+        let b2 = act("2026-01-01T00:00:04.000Z", "completed", "th-b");
+        let (_, open, _, _) = run(&[META, start, user, &a1, &b1, &a2, &b2]);
+        let acc = open.unwrap();
+        assert_eq!(acc.subs.len(), 2);
+        assert_eq!((acc.subs[0].status, acc.subs[0].ended_at.is_none()), ("running", true), "interacted 는 끝이 아니다");
+        assert_eq!(acc.subs[1].status, "completed");
+        assert_eq!(acc.subs[1].key.as_deref(), Some("th-b"));
+        // 끝 소식 없이 턴이 끝남 → 상태 모름(진행 중 고착 없음) · 끝 시각은 지어내지 않는다
+        let done = r#"{"timestamp":"2026-01-01T00:00:05.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}"#;
+        let (_, open, _, _) = run(&[META, start, user, &a1, &b1, &a2, &b2, done]);
+        let acc = open.unwrap();
+        assert_eq!((acc.subs[0].status, acc.subs[0].ended_at.is_none()), ("unknown", true));
+        assert_eq!(acc.subs[1].status, "completed", "끝난 하위는 그대로");
+        // 중단된 턴 → 도는 하위는 중단
+        let abort = r#"{"timestamp":"2026-01-01T00:00:05.000Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t1","reason":"interrupted"}}"#;
+        let (_, open, _, _) = run(&[META, start, user, &a1, abort]);
+        assert_eq!(open.unwrap().subs[0].status, "stopped");
+        // 옛 형식 spawn_agent — 호출 ID 를 열쇠로 등록
+        let spawn = r#"{"timestamp":"2026-01-01T00:00:02.000Z","type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"call_9","arguments":"{\"task_name\":\"w\",\"message\":\"m\"}"}}"#;
+        let old_user = r#"{"timestamp":"2026-01-01T00:00:01.100Z","type":"event_msg","payload":{"type":"user_message","message":"옛 형식 요청"}}"#;
+        let (_, open, _, _) = run(&[META, start, old_user, spawn]);
+        let acc = open.unwrap();
+        assert_eq!(acc.subs.len(), 1);
+        assert_eq!(acc.sub_by_tool.get("call_9"), Some(&0));
+        assert_eq!(codex_sub_end("interacted"), None);
+        assert_eq!(codex_sub_end("interrupted"), Some("stopped"));
     }
 
     const META: &str = r#"{"timestamp":"2026-01-01T00:00:06.581Z","type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000001","cwd":"/w/proj","originator":"codex-tui","cli_version":"0.156.0","source":"cli","thread_source":"user","git":{"branch":"main"}}}"#;
@@ -702,6 +811,19 @@ mod tests {
         assert_eq!(patch.cwd.as_deref(), Some("/w/proj"));
         assert_eq!(patch.version.as_deref(), Some("0.156.0"));
         assert_eq!(patch.model.as_deref(), Some("gpt-6-astra"));
+    }
+
+    /// 스레드의 실제 공급자(session_meta.model_provider)를 모은다 — 응답 요약은 openai 스레드만
+    #[test]
+    fn model_provider_is_collected() {
+        let meta = |p: &str| format!(r#"{{"timestamp":"2026-10-03T00:00:00.000Z","type":"session_meta","payload":{{"id":"x","cwd":"/w","cli_version":"0.159.3","source":"cli","model_provider":"{p}"}}}}"#);
+        for (raw, want) in [("openai", Some("openai")), ("ollama", Some("ollama")), ("LMStudio", Some("lmstudio")), ("azure", Some("azure"))] {
+            let m = meta(raw);
+            let (_, _, patch, _) = run(&[m.as_str()]);
+            assert_eq!(patch.provider.as_deref(), want, "{raw}");
+        }
+        let (_, _, patch, _) = run(&[META]);
+        assert_eq!(patch.provider, None, "옛 기록(필드 없음)은 모름 — 요약하지 않는다");
     }
 
     #[test]
@@ -854,9 +976,9 @@ mod tests {
 
     #[test]
     fn thread_ids_from_file_names() {
-        let p = std::path::Path::new("/x/2026/09/28/rollout-2026-09-28T08-36-15-01a0e539-f547-7823-8107-4786f140daa0.jsonl");
-        assert_eq!(thread_id_of(p).as_deref(), Some("01a0e539-f547-7823-8107-4786f140daa0"));
+        let p = std::path::Path::new("/x/2026/09/28/rollout-2026-09-28T08-36-15-0199e000-0000-7000-8000-0000000000a1.jsonl");
+        assert_eq!(thread_id_of(p).as_deref(), Some("0199e000-0000-7000-8000-0000000000a1"));
         assert_eq!(thread_id_of(std::path::Path::new("/x/other.jsonl")), None);
-        assert_eq!(thread_id_of(std::path::Path::new("/x/rollout-2026-09-28T08-36-15-zzzzzzzz-f547-7823-8107-4786f140daa0.jsonl")), None);
+        assert_eq!(thread_id_of(std::path::Path::new("/x/rollout-2026-09-28T08-36-15-zzzzzzzz-0000-7000-8000-0000000000a1.jsonl")), None);
     }
 }

@@ -12,16 +12,38 @@ use crate::deliver::Route;
 use crate::{attach, db, text, time};
 
 /// 세션에 넣을 때 폰 답을 감싸는 머리말. 화면은 이 머리말로 "폰에서 온 요청"을 알아본다.
-pub const REPLY_HEADER: &str = "폰에서 온 사용자 답 (AI Inbox · 코노티)";
+pub const REPLY_HEADER: &str = "폰에서 온 사용자 답 (Conoti AI · 코노티)";
 /// 데스크톱 입력창에서 보낸 말의 머리말. 수집할 때 떼고 요청 출처를 `inbox` 로 남긴다(`ingest.rs`).
-pub const INBOX_HEADER: &str = "AI Inbox 앱에서 보낸 사용자 메시지";
+pub const INBOX_HEADER: &str = "Conoti AI 앱에서 보낸 사용자 메시지";
 /// 예약 전송(`sched.rs`)이 시각이 되어 넣는 말의 머리말. 수집할 때 떼고 요청 출처를 `sched` 로 남긴다 — 모델이 "지금 사람이 친 말"이 아님을 알게 한다.
-pub const SCHED_HEADER: &str = "AI Inbox 예약 메시지 (사용자가 미리 예약해 둔 시각에 자동으로 전달됨)";
+pub const SCHED_HEADER: &str = "Conoti AI 예약 메시지 (사용자가 미리 예약해 둔 시각에 자동으로 전달됨)";
+/// 0.11 이하(옛 이름 AI Inbox)가 넣은 머리말. DB(`turn.prompt_text`)와 대화 기록 JSONL 에 **영구히** 남아 다시 읽히므로
+/// 읽을 때는 언제나 알아본다(머리말을 다루는 곳은 아래 도우미만 쓴다). 새로 보내는 글에는 쓰지 않는다.
+pub const LEGACY_REPLY_HEADER: &str = "폰에서 온 사용자 답 (AI Inbox · 코노티)";
+pub const LEGACY_INBOX_HEADER: &str = "AI Inbox 앱에서 보낸 사용자 메시지";
+pub const LEGACY_SCHED_HEADER: &str = "AI Inbox 예약 메시지 (사용자가 미리 예약해 둔 시각에 자동으로 전달됨)";
+/// 읽을 때 알아보는 머리말(새 것 먼저). 어느 것도 다른 것의 접두사가 아니다(시험이 본다)
+pub const REPLY_HEADERS: [&str; 2] = [REPLY_HEADER, LEGACY_REPLY_HEADER];
+pub const INBOX_HEADERS: [&str; 2] = [INBOX_HEADER, LEGACY_INBOX_HEADER];
+pub const SCHED_HEADERS: [&str; 2] = [SCHED_HEADER, LEGACY_SCHED_HEADER];
+/// 앱이 넣는 머리말 전부(새·옛) — 기록 안에서 머리말 자리를 찾을 때(`text::rewake_message`)
+/// 이미지 위임 결과(`image_job.rs`) — 이 세션이 MCP 도구로 낸 요청이 끝났을 때(완료·실패·거절·취소) 앱이 넣는 말. 결과와 무관하게 맞는 중립 문구.
+/// 옛 이름 판은 없다(공개 전 내부 시험 빌드의 옛 문구는 읽지 않는다)
+pub const IMAGE_HEADER: &str = "Conoti AI 이미지 위임 결과 (이 세션이 이미지 위임 도구로 낸 요청의 결과 — 앱이 자동 전달, 사용자가 친 말 아님)";
+/// 작업 위임 결과(`delegate_job.rs`, 0.13.0) — 이 세션이 MCP 도구로 낸 작업 위임이 끝났을 때 앱이 넣는 말. 결과와 무관하게 맞는 중립 문구
+pub const TASK_HEADER: &str = "Conoti AI 작업 위임 결과 (이 세션이 작업 위임 도구로 낸 요청의 결과 — 앱이 자동 전달, 사용자가 친 말 아님)";
+pub const ALL_HEADERS: [&str; 8] = [INBOX_HEADER, SCHED_HEADER, REPLY_HEADER, LEGACY_INBOX_HEADER, LEGACY_SCHED_HEADER, LEGACY_REPLY_HEADER, IMAGE_HEADER, TASK_HEADER];
 pub const MAX_REPLY_CHARS: usize = 4000;
 /// 데스크톱 입력창에서 보낸 말의 `conoti_reply.device`
 pub const DESKTOP: &str = "desktop";
 /// 데스크톱 확인 모드에서 PC 가 폰 말(폰이 건 예약 포함)을 거절했을 때의 `conoti_reply.note`
 pub const DENIED_NOTE: &str = "데스크톱에서 거절";
+/// PC 확인 대기(`confirm`)의 최대 시간 — 넘으면 넣지 않는다([`expire_confirm`])
+pub const CONFIRM_TTL_MIN: i64 = 60;
+/// [`expire_confirm`] 이 남기는 `conoti_reply.note` — 폰은 "거절됨"과 이 글을 본다(응답 모양은 기존 거절과 같다)
+pub const CONFIRM_STALE_NOTE: &str = "PC 확인을 오래 기다려 넣지 않음 — 필요하면 다시 보내 주세요";
+pub const CONFIRM_SUPERSEDED_NOTE: &str = "뒤에 보낸 말이 먼저 들어가 넣지 않음";
+pub const CONFIRM_UNNEEDED_NOTE: &str = "PC 확인이 필요 없게 바뀌어 넣지 않음 — 필요하면 다시 보내 주세요";
 
 pub fn flag(conn: &Connection, key: &str) -> bool {
     db::get_meta(conn, key).as_deref() == Some("1")
@@ -43,18 +65,54 @@ pub fn wrap_sched(body: &str) -> String {
     format!("{SCHED_HEADER}\n\n{}", body.trim())
 }
 
+/// 이미지 위임 결과. 앱이 지은 글에 머리말만 붙인다.
+pub fn wrap_image(body: &str) -> String {
+    format!("{IMAGE_HEADER}\n\n{}", body.trim())
+}
+
+/// 작업 위임 결과. 앱이 지은 글에 머리말만 붙인다(위임받은 쪽 출력은 넣지 않는다 — 결과는 파일 경로로만)
+pub fn wrap_task(body: &str) -> String {
+    format!("{TASK_HEADER}\n\n{}", body.trim())
+}
+
 /// 데스크톱에서 보낸 말이면 머리말을 뗀 본문
 pub fn strip_inbox(s: &str) -> Option<&str> {
     strip_header(s).map(|(rest, _)| rest)
 }
 
-/// 앱이 보낸 말(입력창 · 예약)이면 (머리말을 뗀 본문, 요청 출처 `inbox` | `sched`)
+/// 앱이 보낸 말(입력창 · 예약 — 새·옛 머리말 · 이미지·작업 위임 결과)이면 (머리말을 뗀 본문, 요청 출처 `inbox` | `sched` | `image` | `task`)
 pub fn strip_header(s: &str) -> Option<(&str, &'static str)> {
-    let (rest, origin) = match s.strip_prefix(INBOX_HEADER) {
+    let (rest, origin) = match INBOX_HEADERS.iter().find_map(|h| s.strip_prefix(h)) {
         Some(r) => (r, "inbox"),
-        None => (s.strip_prefix(SCHED_HEADER)?, "sched"),
+        None => match SCHED_HEADERS.iter().find_map(|h| s.strip_prefix(h)) {
+            Some(r) => (r, "sched"),
+            None => match s.strip_prefix(IMAGE_HEADER) {
+                Some(r) => (r, "image"),
+                None => (s.strip_prefix(TASK_HEADER)?, "task"),
+            },
+        },
     };
     Some((rest.trim_start_matches(['\n', '\r']), origin))
+}
+
+/// 폰 답(새·옛 머리말)이면 머리말 뒤의 나머지
+pub fn strip_reply_header(s: &str) -> Option<&str> {
+    REPLY_HEADERS.iter().find_map(|h| s.strip_prefix(h))
+}
+
+/// 폰 답 머리말(새·옛)로 시작하나
+pub fn is_phone_reply(s: &str) -> bool {
+    strip_reply_header(s).is_some()
+}
+
+/// 앱이 넣은 머리말(폰 답·입력창·예약, 새·옛)로 시작하나
+pub fn has_app_header(s: &str) -> bool {
+    ALL_HEADERS.iter().any(|h| s.starts_with(h))
+}
+
+/// SQL `LIKE` 로 폰 답(새·옛 머리말)을 찾을 때 넣는 두 값 — 머리말에 `%`·`_` 가 없어 그대로 앞붙임 비교가 된다(시험이 본다)
+pub fn reply_like() -> [String; 2] {
+    REPLY_HEADERS.map(|h| format!("{h}%"))
 }
 
 pub fn valid_quote(q: &str) -> bool {
@@ -76,6 +134,7 @@ pub fn quote_line_for(conn: &Connection, turn_id: i64, part: &str) -> Option<Str
         response.unwrap_or_default()
     } else {
         let p = attach::split_block(&prompt.unwrap_or_default()).0;
+        let p = crate::voice::split_ref(conn, &p).0;
         let p = crate::doc::phone_reply(Some(&p)).map(|x| x.1).unwrap_or(p);
         text::split_quote(&p).1.to_string()
     };
@@ -123,7 +182,7 @@ pub struct Target {
 pub trait Deliver {
     fn deliver(&self, target: &Target, reply_id: &str, text: &str, from_desktop: bool) -> Outcome;
 
-    /// 예약에서 온 말(`scheduled`)은 **꺼진 세션을 이어서 실행하지 않는다**(사용자 결정: 못 받으면 알림만) — 이 경로를 구현하는 쪽이 지킨다.
+    /// 예약에서 온 말(`scheduled`)은 **꺼진 세션을 이어서 실행하지 않는다**(정책: 못 받으면 알림만) — 이 경로를 구현하는 쪽이 지킨다.
     /// 기본 구현은 옛 시그니처로 넘긴다(시험용 가짜들).
     fn deliver_opts(&self, target: &Target, reply_id: &str, text: &str, opts: Opts) -> Outcome {
         self.deliver(target, reply_id, text, opts.from_desktop && !opts.scheduled)
@@ -177,7 +236,7 @@ pub fn reply_block(conn: &Connection, device_can_reply: bool, sid: &str) -> &'st
     match crate::deliver::route(sid) {
         Route::Channel | Route::Live | Route::Unarmed => "",
         Route::Terminal => "no_channel",
-        // 대기 훅 없는 백그라운드 세션·꺼진 세션은 AI Inbox 가 claude 를 띄워 이어서 실행한다 — 사용자가 허락했을 때만
+        // 대기 훅 없는 백그라운드 세션·꺼진 세션은 Conoti AI 가 claude 를 띄워 이어서 실행한다 — 사용자가 허락했을 때만
         Route::Idle | Route::Ended if !flag(conn, "conoti.bg_resume") => "offline_no_resume",
         _ => "",
     }
@@ -199,52 +258,140 @@ fn block_text(code: &str) -> &'static str {
 }
 
 fn reply_out(conn: &Connection, rid: &str) -> Option<Value> {
-    conn.query_row(
-        "SELECT reply_id, text, state, note, received_at, quote, turn_id FROM conoti_reply WHERE reply_id = ?1",
-        params![rid],
-        |r| {
-            Ok((
-                json!({
-                    "rid": r.get::<_, String>(0)?,
-                    "text": r.get::<_, Option<String>>(1)?,
-                    "state": r.get::<_, String>(2)?,
-                    "note": r.get::<_, Option<String>>(3)?,
-                    "at": r.get::<_, String>(4)?,
-                }),
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<i64>>(6)?,
-            ))
-        },
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .map(|(mut v, quote, turn)| {
-        v["atts"] = json!(attach::for_reply(conn, rid));
-        // 답장이면 대상(번호·부분·발췌) — 폰이 앱을 다시 켜도 보낸 말 위에 인용을 그린다
-        let q = match (turn, quote.as_deref()) {
-            (Some(t), Some(part)) if valid_quote(part) => quote_line_for(conn, t, part),
-            _ => None,
+    type Row = (String, Option<String>, String, Option<String>, String, Option<String>, Option<i64>);
+    let (rid, text, state, note, at, quote, turn): Row = conn
+        .query_row(
+            "SELECT reply_id, text, state, note, received_at, quote, turn_id FROM conoti_reply WHERE reply_id = ?1",
+            params![rid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+        )
+        .optional()
+        .ok()
+        .flatten()?;
+    let atts = attach::for_reply(conn, &rid);
+    Some(reply_json(conn, ReplyView { rid: &rid, text, state: &state, note, at: &at, quote: quote.as_deref(), turn, atts }))
+}
+
+/// 폰에 돌려주는 답 하나(`Reply`, RELAY.md §4)의 재료 — 저장한 줄(`reply_out`)과 저장하지 않는 거절(`accept_reply`)이 같은 모양을 쓴다
+struct ReplyView<'a> {
+    rid: &'a str,
+    text: Option<String>,
+    state: &'a str,
+    note: Option<String>,
+    at: &'a str,
+    quote: Option<&'a str>,
+    turn: Option<i64>,
+    atts: Vec<String>,
+}
+
+fn reply_json(conn: &Connection, r: ReplyView) -> Value {
+    // 답장이면 대상(번호·부분·발췌) — 폰이 앱을 다시 켜도 보낸 말 위에 인용을 그린다
+    let q = match (r.turn, r.quote) {
+        (Some(t), Some(part)) if valid_quote(part) => quote_line_for(conn, t, part),
+        _ => None,
+    };
+    let quote = match q.as_deref().map(text::split_quote) {
+        Some((Some(q), _)) => json!({"seq": q.seq, "part": q.part, "text": q.text}),
+        _ => Value::Null,
+    };
+    json!({"rid": r.rid, "text": r.text, "state": r.state, "note": r.note, "at": r.at, "atts": r.atts, "quote": quote})
+}
+
+/// 기기 하나가 남길 수 있는 거절된 폰 답 줄 — 넘는 것은 오래된 것부터 정리한다(`prune_rejected`)
+pub const REJECTED_KEEP_PER_DEVICE: i64 = 100;
+/// 폰 대화 화면(`chat.replies`)에 싣는 거절된 답의 나이 한도 — 더 오래된 거절은 싣지 않는다(PC 의 보낸 메시지 기록에는 남는다)
+const REJECTED_SHOW_MS: i64 = 7 * 86_400_000;
+
+/// 거절된 폰 답 줄 정리(마이그레이션 없음 — 파이프라인 틱이 10분마다): (1) 세션 표에 없는 세션의 거절 줄(0.10.1 까지
+/// 없는 세션 id 로도 거절 줄이 생겼다) (2) 기기별 [`REJECTED_KEEP_PER_DEVICE`] 를 넘는 오래된 거절 줄. 예약에서 온 줄·데스크톱 줄은 건드리지 않는다.
+/// 이미지는 다른 메시지가 쓰지 않으면 함께 지운다(`archive::delete_messages`). 지운 줄 수
+pub fn prune_rejected(conn: &Connection) -> usize {
+    fn ids(conn: &Connection, sql: &str, p: impl rusqlite::Params) -> Vec<String> {
+        conn.prepare(sql).and_then(|mut st| st.query_map(p, |r| r.get(0)).map(|r| r.flatten().collect())).unwrap_or_default()
+    }
+    let phone_rejected = format!("r.state = 'rejected' AND r.device IS NOT NULL AND r.device <> '{DESKTOP}' AND NOT {FROM_SCHED}");
+    let mut gone = ids(
+        conn,
+        &format!("SELECT r.reply_id FROM conoti_reply r WHERE {phone_rejected} AND NOT EXISTS (SELECT 1 FROM session s WHERE s.id = r.session_id) LIMIT 5000"),
+        [],
+    );
+    gone.extend(ids(
+        conn,
+        &format!(
+            "SELECT reply_id FROM (SELECT r.reply_id, ROW_NUMBER() OVER (PARTITION BY r.device ORDER BY r.received_at DESC, r.reply_id DESC) AS n
+                FROM conoti_reply r WHERE {phone_rejected}) WHERE n > ?1 LIMIT 5000"
+        ),
+        params![REJECTED_KEEP_PER_DEVICE],
+    ));
+    gone.sort();
+    gone.dedup();
+    gone.chunks(500).map(|c| crate::archive::delete_messages(conn, c).unwrap_or(0)).sum()
+}
+
+/// PC 확인 대기(`confirm`)가 끝없이 남지 않게 한다. 폰 화면에는 "PC 확인 대기"만 보이고 PC 앞에 사람이 없으면 끝나지 않았다(10-22: 확인 규칙이
+/// 처음 켜진 판을 설치한 뒤 폰 답 3건이 두 시간 넘게 남았고, 그사이 사용자는 다음 말로 넘어갔다). 아래 셋 중 하나면 **넣지 않는다**
+/// (`rejected` + 까닭 한 줄 — 폰은 "거절됨"과 그 글을 본다. 늦게 넣어 낡은 말이 실행되는 것보다 다시 보내게 하는 쪽이 안전하다).
+/// 1) 받은 지 [`CONFIRM_TTL_MIN`]분이 지남
+/// 2) 같은 기기가 같은 세션에 **뒤에** 보낸 말이 이미 들어감(전달 중·전달됨·처리됨) — 사람이 다음 말로 넘어갔다(끊겼다 다시 붙은 뒤 등)
+/// 3) 확인할 까닭이 없어짐 — 데스크톱 확인 모드가 꺼져 있고 `grants::needs_pc_confirm` 도 거짓(설정 `ctl_phone_confirm` 을 껐거나
+///    세션 모드·기기 설정이 바뀌었거나 기기가 없어짐). 전달 직전 검사가 까닭을 남긴 확인 대기(`note` 있음 — 서버 보류 등)는 1·2 로만
+/// 예약에서 온 줄(`sched::sync_fired` 가 자기 규칙으로 거둔다)·이미지·작업 위임 결과 줄(앱이 지은 글)·데스크톱 줄은 건드리지 않는다.
+/// 바뀐 세션을 돌려준다(폰에 바뀜 알림)
+pub(crate) fn expire_confirm(conn: &Connection, now_ms: i64, confirm_on: bool) -> Vec<String> {
+    type Row = (String, String, Option<String>, String, Option<String>);
+    let cutoff = time::iso_from_ms(now_ms - CONFIRM_TTL_MIN * 60_000);
+    let rows: Vec<Row> = conn
+        .prepare(&format!(
+            "SELECT r.reply_id, r.session_id, r.device, r.received_at, r.note FROM conoti_reply r
+              WHERE r.state = 'confirm' AND COALESCE(r.device, '') <> '{DESKTOP}' AND NOT {FROM_SCHED} ORDER BY r.received_at"
+        ))
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).map(|r| r.flatten().collect()))
+        .unwrap_or_default();
+    let mut changed = Vec::new();
+    for (rid, sid, device, received, note) in rows {
+        if crate::image_job::is_image_reply(&rid, device.as_deref()) || crate::delegate_job::is_task_reply(&rid, device.as_deref()) {
+            continue;
+        }
+        let superseded = || {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM conoti_reply n WHERE n.session_id = ?1 AND n.device IS ?2 AND n.received_at > ?3
+                                   AND n.state IN ('delivering', 'delivered', 'handled'))",
+                params![sid, device, received],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
         };
-        v["quote"] = match q.as_deref().map(text::split_quote) {
-            Some((Some(q), _)) => json!({"seq": q.seq, "part": q.part, "text": q.text}),
-            _ => Value::Null,
+        let unneeded = || note.is_none() && !confirm_on && !device.as_deref().is_some_and(|d| crate::relay::grants::needs_pc_confirm(conn, d, &sid));
+        let why = if received < cutoff {
+            CONFIRM_STALE_NOTE
+        } else if superseded() {
+            CONFIRM_SUPERSEDED_NOTE
+        } else if unneeded() {
+            CONFIRM_UNNEEDED_NOTE
+        } else {
+            continue;
         };
-        v
-    })
+        if conn.execute("UPDATE conoti_reply SET state = 'rejected', note = ?2 WHERE reply_id = ?1 AND state = 'confirm'", params![rid, why]).unwrap_or(0) > 0 {
+            changed.push(sid);
+        }
+    }
+    changed
 }
 
 /// 세션의 최근 폰 답(폰 화면의 상태 표시용). 요청으로 잡힌 답은 빠진다 — 그때부터는 대화의 요청 카드가 그 말이고,
 /// 작업 중이면 "작업 중", 답이 오면 그 카드가 채워진다(보낸 말풍선과 카드가 겹쳐 보이지 않게, 09-28).
 /// 예약에서 온 줄은 폰이 건 것·폰이 보내기로 넣은 것(`device`=그 기기)이어도 싣지 않는다 — 예약은 `sched_list` 로 보고, 폰 화면은 예전과 같다.
 pub fn replies_for(conn: &Connection, sid: &str, limit: i64) -> Vec<Value> {
+    // 오래된 거절(7일 넘게 지난 것)은 싣지 않는다 — 정리(`prune_rejected`)를 기다리지 않고 조회에서 뺀다
+    let old = time::iso_from_ms(chrono::Utc::now().timestamp_millis() - REJECTED_SHOW_MS);
     let Ok(mut st) = conn.prepare(&format!(
         "SELECT r.reply_id FROM conoti_reply r WHERE r.session_id = ?1 AND r.device IS NOT NULL AND r.device <> 'desktop' AND NOT {FROM_SCHED}
-            AND (r.result_turn IS NULL OR r.state = 'rejected') ORDER BY r.received_at DESC LIMIT ?2"
+            AND (r.result_turn IS NULL OR r.state = 'rejected') AND NOT (r.state = 'rejected' AND r.received_at < ?3)
+          ORDER BY r.received_at DESC LIMIT ?2"
     )) else {
         return vec![];
     };
-    let ids: Vec<String> = st.query_map(params![sid, limit], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default();
+    let ids: Vec<String> = st.query_map(params![sid, limit, old], |r| r.get(0)).map(|r| r.flatten().collect()).unwrap_or_default();
     ids.iter().rev().filter_map(|id| reply_out(conn, id)).collect()
 }
 
@@ -306,16 +453,13 @@ pub fn accept_reply(
     };
     let (state, note) = match &verdict {
         Ok(()) if flag(conn, "conoti.confirm") => ("confirm", None),
+        // 계정 기기의 말이 전권·권한 모드 확인 불가 세션으로 가면 PC 확인(0.12.0, RELAY.md §7-6) — QR 기기는 설정으로만
+        Ok(()) if crate::relay::grants::needs_pc_confirm(conn, device, sid) => ("confirm", None),
         Ok(()) => ("delivering", None),
         Err(why) => ("rejected", Some(why.clone())),
     };
     let now = time::now_iso();
-    conn.execute(
-        "INSERT INTO conoti_reply (reply_id, card_id, request_id, turn_id, session_id, kind, text, created_at, received_at, state, note, device, quote)
-         VALUES (?1, NULL, NULL, ?2, ?3, 'text', ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
-        params![rid, turn, sid, text::clip(&text::redact(body), MAX_REPLY_CHARS + 10), now, state, note, device, quote],
-    )
-    .map_err(|e| e.to_string())?;
+    let sent = text::clip(&text::redact(body), MAX_REPLY_CHARS + 10);
     if state == "rejected" {
         // 받지 않은 답의 이미지는 남기지 않는다(기기별 한도를 비우고 영구 보관되는 길이 되지 않게).
         // 폰이 올린 뒤에 같은 이미지(같은 해시)를 데스크톱 초안에 붙였으면 남긴다 — 올린 시각 기준
@@ -328,10 +472,19 @@ pub fn accept_reply(
         for id in atts {
             attach::delete_if_orphan_since(conn, id, &since);
         }
-    } else {
-        attach::link(conn, rid, atts)?;
-        record_tag_hint(conn, sid, body);
+        // 거절한 답은 **저장하지 않는다** — 답을 허용받지 않은 기기·없는 세션·막힌 세션이 같은 거절을 되풀이해 DB 를 불리고
+        // 폰 대화(`chat.replies`)에 쌓지 못하게(보안 점검: 2,000번 → 2,001행). 응답은 예전(저장한 거절 줄)과 같은 모양이다 —
+        // 운영 폰은 `state:"rejected"`·`note` 로 그린다(COMPAT 기준선 `reply_no_session`). 같은 rid 를 다시 보내면 다시 판정한다
+        return Ok(reply_json(conn, ReplyView { rid, text: Some(sent), state, note, at: &now, quote, turn, atts: vec![] }));
     }
+    conn.execute(
+        "INSERT INTO conoti_reply (reply_id, card_id, request_id, turn_id, session_id, kind, text, created_at, received_at, state, note, device, quote)
+         VALUES (?1, NULL, NULL, ?2, ?3, 'text', ?4, ?5, ?5, ?6, ?7, ?8, ?9)",
+        params![rid, turn, sid, sent, now, state, note, device, quote],
+    )
+    .map_err(|e| e.to_string())?;
+    attach::link(conn, rid, atts)?;
+    record_tag_hint(conn, sid, body);
     reply_out(conn, rid).ok_or_else(|| "기록을 읽지 못함".into())
 }
 
@@ -375,7 +528,8 @@ pub fn accept_desktop(conn: &Connection, sid: &str, body: &str, atts: &[String],
     )
     .map_err(|e| e.to_string())?;
     attach::link(conn, &rid, atts)?;
-    record_tag_hint(conn, sid, body);
+    // 태그 지문은 수집 때 읽을 글(민감 칸을 가린 글)과 같은 글로(가리지 않은 말은 그대로)
+    record_tag_hint(conn, sid, &crate::prompt::mask_secrets(body));
     // 보관한 세션에 말을 보냈다 = 다시 쓰는 세션 — 목록으로 되돌린다
     conn.execute("UPDATE session SET hidden = 0, archived_at = NULL WHERE id = ?1 AND hidden = 1", params![sid])
         .map_err(|e| e.to_string())?;
@@ -412,7 +566,7 @@ pub fn accept_phone_send(conn: &Connection, device: &str, sid: &str, body: &str,
     attach::check_desktop_ids(conn, atts)?;
     let turn = reply_turn(conn, sid, quote)?;
     let rid = format!("ps_{}", crate::relay::hex(&crate::relay::random::<8>()));
-    let state = if flag(conn, "conoti.confirm") { "confirm" } else { "delivering" };
+    let state = if flag(conn, "conoti.confirm") || crate::relay::grants::needs_pc_confirm(conn, device, sid) { "confirm" } else { "delivering" };
     let now = time::now_iso();
     conn.execute(
         "INSERT INTO conoti_reply (reply_id, turn_id, session_id, kind, text, created_at, received_at, state, device, quote)
@@ -445,7 +599,8 @@ pub fn record_started(conn: &Connection, sid: Option<&str>, body: &str, how: &st
 pub fn outbox_for(conn: &Connection, sid: &str) -> Vec<Value> {
     let since = time::iso_from_ms(chrono::Utc::now().timestamp_millis() - 15 * 60_000);
     let Ok(mut st) = conn.prepare(&format!(
-        "SELECT r.reply_id, r.text, r.state, r.note, r.received_at, r.device, r.quote, t.seq, {FROM_SCHED} FROM conoti_reply r
+        "SELECT r.reply_id, r.text, r.state, r.note, r.received_at, r.device, r.quote, t.seq, {FROM_SCHED},
+                EXISTS (SELECT 1 FROM prompt p WHERE p.reply_id = r.reply_id AND p.source = 'text') FROM conoti_reply r
            LEFT JOIN turn t ON t.id = r.turn_id
           WHERE r.session_id = ?1 AND r.result_turn IS NULL
             AND (r.state IN ('confirm', 'delivering') OR (r.state IN ('delivered', 'rejected') AND r.received_at >= ?2))
@@ -456,12 +611,16 @@ pub fn outbox_for(conn: &Connection, sid: &str) -> Vec<Value> {
     st.query_map(params![sid, since], |r| {
         Ok(json!({
             "rid": r.get::<_, String>(0)?,
-            "text": r.get::<_, Option<String>>(1)?,
+            // 설문 답의 민감 칸은 화면에 내지 않는다(전달 전이어도 — 전달 뒤엔 DB 에서도 지운다)
+            "text": r.get::<_, Option<String>>(1)?.map(|t| crate::prompt::mask_secrets(&t)),
             "state": r.get::<_, String>(2)?,
             "note": r.get::<_, Option<String>>(3)?,
             "at": r.get::<_, String>(4)?,
             "from_phone": r.get::<_, Option<String>>(5)?.as_deref() != Some(DESKTOP),
             "sched": r.get::<_, i64>(8)? != 0,
+            // 답 카드(본문 선택지·설문)에서 보낸 줄 — 보내지 못했으면 답 카드에서 고쳐 다시 보낸다. 화면은 이 줄에 [다시 쓰기](입력창에 넣기)를
+            // 내지 않는다: 입력창으로 보내면 민감 표시·가림 없이 나간다
+            "answer": r.get::<_, i64>(9)? != 0,
             // 답장이면 대상 요청 번호·부분(화면이 보낸 말 위에 인용으로)
             "quote": match (r.get::<_, Option<String>>(6)?, r.get::<_, Option<i64>>(7)?) {
                 (Some(part), Some(seq)) => json!({"seq": seq, "part": part}),
@@ -565,7 +724,11 @@ impl Pipeline {
     pub fn tick(&mut self, deliverer: &dyn Deliver) -> PipelineReport {
         let mut rep = PipelineReport::default();
         if self.last_gc.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(600)) {
+            // 거절 줄 정리가 먼저 — 지운 줄의 이미지도 같은 틱에 거둔다
+            prune_rejected(&self.conn);
             attach::gc(&self.conn);
+            // DB 에 없는 노트의 음성 받아쓰기 파일(지우는 사이에 쓴 파일 등)
+            crate::voice::sweep_files(&self.conn);
             self.last_gc = Some(std::time::Instant::now());
         }
         self.deliver_ready(deliverer, &mut rep);
@@ -602,6 +765,8 @@ impl Pipeline {
         }
         self.launched.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(20));
         let confirm_on = flag(&self.conn, "conoti.confirm");
+        // PC 확인 대기가 끝없이 남지 않게(받은 지 오래됨 · 같은 기기가 뒤에 보낸 말이 들어감 · 확인할 까닭이 없어짐) — 폰에 바뀜 알림
+        rep.changed_sessions.extend(expire_confirm(&self.conn, now_ms, confirm_on));
         type Row = (String, String, String, String, Option<i64>, Option<String>, Option<String>, Option<String>, Option<String>);
         let rows: Vec<Row> = {
             let Ok(mut st) = self.conn.prepare(
@@ -620,6 +785,10 @@ impl Pipeline {
         let mut busy: std::collections::HashSet<String> = self.launched.keys().cloned().collect();
         for (reply_id, sid, kind, reply_text, turn_id, device, acked, old_note, sched) in rows {
             let desk = device.as_deref() == Some(DESKTOP);
+            // 이미지 위임 결과 줄(앱이 지은 글) — 예약 줄처럼 꺼진·쉬는 백그라운드 세션을 이어서 실행하지 않는다(못 넣으면 held 알림 — image_job::sync_notify)
+            let image = crate::image_job::is_image_reply(&reply_id, device.as_deref());
+            // 작업 위임 결과 줄(0.13.0 — 앱이 지은 고정 문구) — 이미지 결과와 같은 정책
+            let task = crate::delegate_job::is_task_reply(&reply_id, device.as_deref());
             if busy.contains(&sid) {
                 // 같은 세션의 앞 말 뒤에 줄 서 있다 — 앞 말이 들어가거나 세션이 일하는 동안 이 말의 시계도 멈춘다
                 if !desk {
@@ -639,31 +808,45 @@ impl Pipeline {
                     continue;
                 }
             } else {
-                // 확인 모드를 그사이 켰다면, 데스크톱에서 허용하지 않은 답은 확인 대기로 되돌린다
-                if confirm_on && acked.as_deref() != Some("approved") {
+                let approved = acked.as_deref() == Some("approved");
+                // 확인 모드를 그사이 켰다면, 데스크톱에서 허용하지 않은 답은 확인 대기로 되돌린다.
+                // 계정 기기의 말이 전권·확인 불가 세션으로 가는 것도 같다(PC 확인 — 0.12.0)
+                let needs_confirm = confirm_on || device.as_deref().is_some_and(|d| crate::relay::grants::needs_pc_confirm(&self.conn, d, &sid));
+                if needs_confirm && !approved {
                     let _ = self.conn.execute("UPDATE conoti_reply SET state = 'confirm' WHERE reply_id = ?1", params![reply_id]);
                     rep.changed_sessions.push(sid);
                     continue;
                 }
-                // 전달 직전에 한 번 더: 기기 허용·세션 차단·전체 멈춤·전달 경로 (폰이 건 예약이면 그 기기의 예약 허용까지)
-                let (can_reply, can_schedule): (bool, bool) = device
-                    .as_deref()
-                    .and_then(|d| {
-                        self.conn
-                            .query_row("SELECT can_reply, can_schedule FROM relay_device WHERE pid = ?1", params![d], |r| {
-                                Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)? != 0))
-                            })
-                            .optional()
-                            .ok()
-                            .flatten()
-                    })
-                    .unwrap_or((false, false));
                 // 예약에서 온 줄(폰이 건 예약의 발사 · 폰이 누른 대기 예약 보내기)은 그 기기의 예약 허용도 본다
                 let from_sched = sched.is_some()
                     || self
                         .conn
                         .query_row("SELECT EXISTS (SELECT 1 FROM schedule_run WHERE reply_id = ?1)", params![reply_id], |r| r.get::<_, bool>(0))
                         .unwrap_or(false);
+                // 전달 직전에 한 번 더: 기기 허용(실효 권한 — 계정 기기는 서버 보류·허가증 최근성·상한까지)·세션 차단·전체 멈춤·전달 경로
+                // (폰이 건 예약이면 그 기기의 예약 허용까지). 서버가 해제한 계정 기기의 대기 답은 PC 확인으로, 예약 줄은 넣지 않는다(회차 held)
+                use crate::relay::grants::{self, DeliverGate};
+                // 계정 기기의 말이면 (온라인일 때) 서버 상태 조회 — revoked 면 보류되어 아래가 PC 확인·거절로 돌린다(설계 §5-3, 낮추기만)
+                if let Some(d) = device.as_deref().filter(|d| *d != DESKTOP) {
+                    crate::relay::account::before_device_line(&self.conn, d);
+                }
+                let flags = match device.as_deref() {
+                    Some(d) => grants::deliver_gate(&self.conn, d, chrono::Utc::now(), from_sched, approved, &grants::DbPermitClock),
+                    None => DeliverGate::Pass(grants::Flags::NONE),
+                };
+                let (can_reply, can_schedule) = match flags {
+                    DeliverGate::Pass(f) => (f.reply, f.schedule),
+                    DeliverGate::Confirm(note) => {
+                        let _ = self.conn.execute("UPDATE conoti_reply SET state = 'confirm', acked = NULL, note = ?2 WHERE reply_id = ?1", params![reply_id, note]);
+                        rep.changed_sessions.push(sid);
+                        continue;
+                    }
+                    DeliverGate::Reject(note) => {
+                        let _ = self.conn.execute("UPDATE conoti_reply SET state = 'rejected', note = ?2 WHERE reply_id = ?1", params![reply_id, note]);
+                        rep.changed_sessions.push(sid);
+                        continue;
+                    }
+                };
                 let note = match reply_block(&self.conn, can_reply, &sid) {
                     "" if from_sched && !can_schedule => Some(SCHED_OFF_TEXT),
                     "" => None,
@@ -694,7 +877,11 @@ impl Pipeline {
                 _ => None,
             };
             let reply_text = with_quote(quote_line, &reply_text);
-            let wrapped = if sched.is_some() {
+            let wrapped = if image {
+                wrap_image(&reply_text)
+            } else if task {
+                wrap_task(&reply_text)
+            } else if sched.is_some() {
                 wrap_sched(&reply_text)
             } else if desk {
                 wrap_desk(&reply_text)
@@ -708,12 +895,32 @@ impl Pipeline {
                             .flatten()
                     })
                     .unwrap_or_default();
-                // 앞 요청이 이미지를 붙인 말이면 경로 목록을 떼고 본다
-                let title = attach::split_block(&title).0;
+                // 앞 요청이 이미지·음성 참고를 붙인 말이면 경로 목록·참고 블록을 떼고 본다
+                let title = crate::voice::split_shape(&attach::split_block(&title).0);
                 let title = crate::doc::phone_reply(Some(&title)).map(|p| p.1).filter(|b| !b.trim().is_empty()).unwrap_or(title);
                 wrap_reply(text::first_line(&title), &kind, &reply_text)
             };
             let block = attach::block(&self.conn, &attach::for_reply(&self.conn, &reply_id));
+            // 끝난 음성 대화의 참고 블록(0.13.0, voice.rs) — 입력창·폰 답에만 한 번. 예약에서 온 줄(만들 때 정한 글 그대로)과 답 카드의 답·
+            // [답하지 않겠습니다] 고정 문구 줄(답 글 형식·메아리 가림이 그 글을 본다)에는 붙이지 않는다. 첨부 목록 **앞**에(첨부 떼기는 끝에서부터).
+            // 붙였다는 표시는 넣기가 끝났을 때만 — 기다림·바쁨이면 다음 틱에 다시 짓는다
+            let typed = text::split_quote(&reply_text).1.trim();
+            let not_a_request = sched.is_some()
+                || image
+                || task
+                || typed.starts_with(crate::prompt::ANSWER_HEAD)
+                || typed == crate::must::DECLINE_NOTE
+                || self
+                    .conn
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM schedule_run WHERE reply_id = ?1) OR EXISTS (SELECT 1 FROM prompt WHERE reply_id = ?1)
+                             OR EXISTS (SELECT 1 FROM must_close WHERE reply_id = ?1)",
+                        params![reply_id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(true);
+            let voice = if not_a_request { None } else { crate::voice::prepare(&self.conn, &sid, chrono::Utc::now().timestamp_millis()) };
+            let wrapped = crate::voice::append(&wrapped, voice.as_ref());
             if reply_text.trim().is_empty() && block.is_none() {
                 // 이미지만 붙인 말인데 그 이미지를 지웠다 — 빈 말은 넣지 않는다
                 let _ = self.conn.execute(
@@ -734,12 +941,15 @@ impl Pipeline {
             }
             let target = Target { session_id: sid.clone(), cwd };
             busy.insert(sid.clone());
-            match deliverer.deliver_opts(&target, &reply_id, &wrapped, Opts { from_desktop: desk, scheduled: sched.is_some() }) {
+            match deliverer.deliver_opts(&target, &reply_id, &wrapped, Opts { from_desktop: desk, scheduled: sched.is_some() || image || task }) {
                 Outcome::Done(how) => {
                     let _ = self.conn.execute(
                         "UPDATE conoti_reply SET state = 'delivered', delivered_at = ?2, note = ?3 WHERE reply_id = ?1",
                         params![reply_id, time::now_iso(), how],
                     );
+                    if let Some(v) = &voice {
+                        crate::voice::mark_attached(&self.conn, &v.ids, &reply_id, chrono::Utc::now().timestamp_millis());
+                    }
                     self.launched.insert(sid.clone(), std::time::Instant::now());
                 }
                 Outcome::Wait(why) => {
@@ -787,14 +997,15 @@ impl Pipeline {
                     let from = time::parse(&delivered_at)
                         .map(|d| (d - chrono::Duration::seconds(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
                         .unwrap_or(delivered_at.clone());
+                    let [like_new, like_old] = reply_like();
                     let found: Option<i64> = self
                         .conn
                         .query_row(
-                            "SELECT id FROM turn WHERE prompt_at >= ?2 AND (prompt_text LIKE ?3 OR origin IN ('inbox', 'sched'))
+                            "SELECT id FROM turn WHERE prompt_at >= ?2 AND (prompt_text LIKE ?3 OR prompt_text LIKE ?4 OR origin IN ('inbox', 'sched', 'image', 'task'))
                                AND (session_id = ?1 OR session_id IN (SELECT id FROM session WHERE first_at >= ?2))
                                AND id NOT IN (SELECT result_turn FROM conoti_reply WHERE result_turn IS NOT NULL)
                              ORDER BY prompt_at LIMIT 1",
-                            params![sid, from, format!("{REPLY_HEADER}%")],
+                            params![sid, from, like_new, like_old],
                             |x| x.get(0),
                         )
                         .optional()
@@ -892,6 +1103,62 @@ mod tests {
         c
     }
 
+    /// 개명(AI Inbox → Conoti AI): 보낼 때는 새 머리말, 읽을 때는 새·옛 둘 다. 옛 머리말은 DB·대화 기록에 영구히 남는다
+    #[test]
+    fn legacy_headers_are_read_but_never_sent() {
+        for h in ALL_HEADERS {
+            for other in ALL_HEADERS {
+                assert!(h == other || !h.starts_with(other), "머리말끼리 접두사 관계면 strip_prefix 가 잘못 뗀다: {h} / {other}");
+            }
+            assert!(!h.contains(['%', '_']), "LIKE 특수문자: {h}");
+        }
+        for h in [REPLY_HEADER, INBOX_HEADER, SCHED_HEADER] {
+            assert!(h.contains("Conoti AI") && !h.contains("AI Inbox"), "{h}");
+        }
+        assert!(wrap_desk("x").starts_with(INBOX_HEADER) && wrap_sched("x").starts_with(SCHED_HEADER) && wrap_reply("t", "text", "x").starts_with(REPLY_HEADER));
+        // 옛 머리말도 같은 출처·본문으로
+        assert_eq!(strip_header(&format!("{LEGACY_INBOX_HEADER}\n\n옛 말")), Some(("옛 말", "inbox")));
+        assert_eq!(strip_header(&format!("{LEGACY_SCHED_HEADER}\n\n옛 예약")), Some(("옛 예약", "sched")));
+        assert_eq!(strip_header(&format!("{INBOX_HEADER}\n\n새 말")), Some(("새 말", "inbox")));
+        assert_eq!(strip_reply_header(&format!("{LEGACY_REPLY_HEADER}\n요청: x\n\ny")), Some("\n요청: x\n\ny"));
+        assert!(is_phone_reply(&wrap_reply("t", "text", "y")));
+        for h in ALL_HEADERS {
+            assert!(has_app_header(&format!("{h}\n\n본문")), "{h}");
+        }
+        assert!(!has_app_header("-rf 로 시작하는 글") && strip_header("그냥 말").is_none() && !is_phone_reply("그냥 말"));
+        // 폰 문서·화면 풀이도 옛 머리말을 읽는다
+        let (title, body) = crate::doc::phone_reply(Some(&format!("{LEGACY_REPLY_HEADER}\n요청: 빌드\n\n배포해 줘"))).unwrap();
+        assert_eq!((title.as_deref(), body.as_str()), (Some("빌드"), "배포해 줘"));
+        assert_eq!(reply_like(), [format!("{REPLY_HEADER}%"), format!("{LEGACY_REPLY_HEADER}%")]);
+    }
+
+    /// 옛 머리말로 들어간 폰 답 요청도 전달한 답과 이어진다(`link_results` 의 SQL LIKE 두 조건)
+    #[test]
+    fn delivered_reply_links_to_its_turn_with_either_header() {
+        let at = |s: i64| (chrono::Utc::now() + chrono::Duration::seconds(s)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        for (i, prompt) in [format!("{REPLY_HEADER}\n요청: 빌드\n\n새 답"), format!("{LEGACY_REPLY_HEADER}\n요청: 빌드\n\n옛 답"), "터미널에서 친 말".to_string()]
+            .into_iter()
+            .enumerate()
+        {
+            let c = mem();
+            c.execute(
+                "INSERT INTO conoti_reply (reply_id, session_id, kind, text, received_at, state, delivered_at) VALUES ('rid-link0001', 's1', 'text', 'x', ?1, 'delivered', ?1)",
+                params![at(-10)],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO turn (session_id, prompt_uuid, seq, prompt_at, prompt_text, status) VALUES ('s1', 'u9', 9, ?1, ?2, 'running')",
+                params![at(-8), prompt],
+            )
+            .unwrap();
+            let mut p = Pipeline::new(c);
+            let cap = Capture(Default::default());
+            p.link_results(&cap, &mut PipelineReport::default());
+            let linked: Option<i64> = p.conn.query_row("SELECT result_turn FROM conoti_reply WHERE reply_id = 'rid-link0001'", [], |r| r.get(0)).unwrap();
+            assert_eq!(linked.is_some(), i < 2, "{prompt}");
+        }
+    }
+
     #[test]
     fn reply_checks() {
         assert!(check_reply_text("계속 진행해").is_ok());
@@ -919,6 +1186,64 @@ mod tests {
         assert_eq!(reply_block(&c, true, "nope"), "paused");
         db::set_meta(&c, "conoti.paused", "0").unwrap();
         assert_eq!(reply_block(&c, true, "nope"), "no_session");
+    }
+
+    /// PC 확인 대기가 끝없이 남지 않는다(10-22 실사고) — 받은 지 60분 · 같은 기기가 같은 세션에 뒤에 보낸 말이 들어감 · 확인할 까닭이 없어짐.
+    /// 넣지 않고 거절(까닭 한 줄)로 바꾸며 바뀐 세션을 알린다. 까닭이 남은 새 확인 대기 · 예약 줄 · 다른 기기의 말 · 전달 직전 검사가 남긴 확인 대기는 그대로
+    #[test]
+    fn confirm_waits_do_not_stay_forever() {
+        let c = mem();
+        for (pid, pubk) in [("d1", "ab"), ("d2", "cd")] {
+            c.execute("INSERT INTO relay_device (pid, name, phone_pub, can_reply, created_at) VALUES (?1, '폰', ?2, 1, 'x')", params![pid, pubk]).unwrap();
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let put = |rid: &str, dev: &str, state: &str, min_ago: i64, note: Option<&str>, sched: Option<&str>| {
+            let at = time::iso_from_ms(now - min_ago * 60_000);
+            c.execute(
+                "INSERT INTO conoti_reply (reply_id, session_id, kind, text, created_at, received_at, state, note, device, sched)
+                 VALUES (?1, 's1', 'text', 'x', ?2, ?2, ?3, ?4, ?5, ?6)",
+                params![rid, at, state, note, dev, sched],
+            )
+            .unwrap();
+        };
+        let st = |rid: &str| {
+            c.query_row("SELECT state, COALESCE(note, '') FROM conoti_reply WHERE reply_id = ?1", params![rid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .unwrap()
+        };
+        let rej = |note: &str| ("rejected".to_string(), note.to_string());
+        // 데스크톱 확인 모드 켬 — 까닭이 남아 있는 동안은 시간·뒤의 말로만 정리한다
+        db::set_meta(&c, "conoti.confirm", "1").unwrap();
+        put("rid-old-0001", "d1", "confirm", 61, None, None);
+        put("rid-new-0001", "d1", "confirm", 5, None, None);
+        put("rid-sch-0001", "d1", "confirm", 90, None, Some("k1"));
+        put("rid-oth-0001", "d2", "confirm", 4, None, None);
+        assert_eq!(expire_confirm(&c, now, true), vec!["s1".to_string()]);
+        assert_eq!(st("rid-old-0001"), rej(CONFIRM_STALE_NOTE), "1) 60분 넘은 확인 대기");
+        assert_eq!(st("rid-new-0001").0, "confirm");
+        assert_eq!(st("rid-sch-0001").0, "confirm", "예약 줄은 예약 쪽 규칙(3시간)으로");
+        // 2) 뒤의 말도 확인 대기면 대신하지 않는다 → 같은 기기의 뒤의 말이 들어가면 앞의 확인 대기는 모두 넣지 않는다(다른 기기의 말은 그대로)
+        put("rid-cfm-0002", "d1", "confirm", 3, None, None);
+        assert!(expire_confirm(&c, now, true).is_empty());
+        put("rid-dlv-0001", "d1", "handled", 2, None, None);
+        assert_eq!(expire_confirm(&c, now, true), vec!["s1".to_string(), "s1".to_string()]);
+        assert_eq!(st("rid-new-0001"), rej(CONFIRM_SUPERSEDED_NOTE));
+        assert_eq!(st("rid-cfm-0002"), rej(CONFIRM_SUPERSEDED_NOTE));
+        assert_eq!(st("rid-oth-0001").0, "confirm", "다른 기기의 말은 그대로");
+        // 3) 확인할 까닭이 없어짐(데스크톱 확인 모드 끔 · 이 기기·세션에 PC 확인 규칙 없음). 전달 직전 검사가 까닭을 남긴 확인 대기는 1·2 로만
+        put("rid-gate-0001", "d2", "confirm", 1, Some("서버가 해제한 기기"), None);
+        db::set_meta(&c, "conoti.confirm", "0").unwrap();
+        expire_confirm(&c, now, false);
+        assert_eq!(st("rid-oth-0001"), rej(CONFIRM_UNNEEDED_NOTE));
+        assert_eq!(st("rid-gate-0001").0, "confirm");
+        assert_eq!(st("rid-sch-0001").0, "confirm");
+        // 파이프라인 틱이 부르고 바뀐 세션을 알린다(폰에 바뀜 알림)
+        put("rid-old-0003", "d2", "confirm", 70, Some("서버가 해제한 기기"), None);
+        let mut p = Pipeline::new(c);
+        let rep = p.tick(&Busy);
+        assert!(rep.changed_sessions.iter().any(|s| s == "s1"));
+        let state: String = p.conn().query_row("SELECT state FROM conoti_reply WHERE reply_id = 'rid-old-0003'", [], |r| r.get(0)).unwrap();
+        assert_eq!(state, "rejected");
+        assert_eq!(rep.needs_confirm, 2, "남은 확인 대기 = 예약 줄 · 까닭이 남은 새 줄");
     }
 
     struct Fake;
@@ -1279,6 +1604,79 @@ mod tests {
         let r = accept_reply(&c, "d1", false, "s1", None, "해 줘", "rid-00000002", &[], None).unwrap();
         assert_eq!(r["state"], "rejected");
         assert!(r["note"].as_str().unwrap().contains("기기"));
+    }
+
+    fn rows(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM conoti_reply", [], |r| r.get(0)).unwrap()
+    }
+
+    /// 보안 점검: 거절한 답은 **저장하지 않는다** — 답을 허용받지 않은 기기가 몇 번을 보내도·없는 세션 id 로 보내도 줄이 늘지 않고
+    /// 폰 대화(`replies_for`)에도 쌓이지 않는다. 응답 모양은 예전(state·note·at·atts []·quote null)과 같다(운영 폰 호환)
+    #[test]
+    fn rejected_replies_are_not_stored() {
+        let c = mem();
+        let big = "가".repeat(MAX_REPLY_CHARS);
+        for i in 0..300 {
+            let r = accept_reply(&c, "d1", false, "s1", None, &big, &format!("rid-flood-{i:05}"), &[], None).unwrap();
+            assert_eq!(r["state"], "rejected");
+            if i == 0 {
+                let keys: Vec<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
+                assert_eq!(keys, ["rid", "text", "state", "note", "at", "atts", "quote"], "응답 필드는 예전 그대로");
+                assert_eq!((r["atts"].clone(), r["quote"].clone()), (json!([]), Value::Null));
+                assert!(r["at"].as_str().is_some_and(|a| !a.is_empty()));
+            }
+        }
+        // 없는 세션 id(허용받은 기기여도) · 답장 대상 요청이 없는 세션
+        let r = accept_reply(&c, "d1", true, "sess-nope-0001", None, "x", "rid-nosess-0001", &[], None).unwrap();
+        assert_eq!((r["state"].as_str(), r["note"].as_str()), (Some("rejected"), Some("세션을 찾을 수 없음")));
+        assert_eq!(rows(&c), 0, "거절은 한 줄도 남기지 않는다");
+        assert!(replies_for(&c, "s1", 20).is_empty());
+        // 같은 rid 를 다시 보내면 다시 판정한다(저장된 첫 결과가 없다) — 허용받은 뒤에는 받는다
+        db::set_meta(&c, "conoti.bg_resume", "1").unwrap();
+        c.execute("INSERT INTO relay_device (pid, name, phone_pub, can_reply, created_at) VALUES ('d1', '폰', 'ab', 1, 'x')", []).unwrap();
+        assert_eq!(accept_reply(&c, "d1", true, "s1", None, "해 줘", "rid-flood-00000", &[], None).unwrap()["state"], "delivering");
+        assert_eq!(rows(&c), 1);
+    }
+
+    /// 0.10.1 까지 쌓인 거절 줄 정리(마이그레이션 없이): 없는 세션의 거절 줄 · 기기별 상한을 넘는 오래된 거절 줄은 파이프라인 틱이 지우고,
+    /// 폰 대화에는 7일 넘은 거절을 싣지 않는다. 받은 답·데스크톱 줄·예약 줄은 그대로
+    #[test]
+    fn old_rejected_rows_are_pruned_and_hidden() {
+        let c = mem();
+        let put = |rid: &str, sid: &str, device: &str, state: &str, at: &str, sched: Option<&str>| {
+            c.execute(
+                "INSERT INTO conoti_reply (reply_id, session_id, kind, text, created_at, received_at, state, note, device, sched)
+                 VALUES (?1, ?2, 'text', 'x', ?3, ?3, ?4, '막힘', ?5, ?6)",
+                params![rid, sid, at, state, device, sched],
+            )
+            .unwrap();
+        };
+        let recent = time::iso_from_ms(chrono::Utc::now().timestamp_millis() - 60_000);
+        for i in 0..(REJECTED_KEEP_PER_DEVICE + 30) {
+            let at = time::iso_from_ms(chrono::Utc::now().timestamp_millis() - 120_000 - i * 1000);
+            put(&format!("rid-old-{i:05}"), "s1", "d1", "rejected", &at, None);
+        }
+        for i in 0..40 {
+            put(&format!("rid-ghost-{i:04}"), "sess-ghost-1", "d2", "rejected", &recent, None);
+        }
+        put("rid-keep-desk-1", "sess-ghost-1", DESKTOP, "rejected", &recent, None);
+        put("rid-keep-sched-1", "sess-ghost-1", "d2", "rejected", &recent, Some("sc1_1"));
+        put("rid-keep-ok-0001", "s1", "d1", "delivered", "2026-01-01T00:00:00.000Z", None);
+        put("rid-week-old-01", "s1", "d3", "rejected", "2026-01-01T00:00:00.000Z", None);
+        let before = rows(&c);
+        let n = prune_rejected(&c);
+        assert_eq!(n, 30 + 40, "기기별 상한을 넘는 30 + 없는 세션 40");
+        assert_eq!(rows(&c), before - 70);
+        let left = |like: &str| c.query_row("SELECT COUNT(*) FROM conoti_reply WHERE reply_id LIKE ?1", [like], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(left("rid-old-%"), REJECTED_KEEP_PER_DEVICE);
+        assert_eq!(left("rid-old-0000%"), 10, "새것부터 남긴다");
+        assert_eq!(left("rid-keep-%"), 3, "데스크톱·예약·받은 답은 그대로");
+        assert_eq!(prune_rejected(&c), 0, "두 번째는 할 일이 없다");
+        // 폰 대화에는 7일 넘은 거절을 싣지 않는다(PC 기록에는 남는다)
+        let shown: Vec<String> = replies_for(&c, "s1", 500).iter().map(|v| v["rid"].as_str().unwrap().to_string()).collect();
+        assert!(!shown.contains(&"rid-week-old-01".to_string()), "{shown:?}");
+        assert_eq!(left("rid-week-old-%"), 1);
+        assert!(shown.contains(&"rid-old-00000".to_string()));
     }
 
     #[test]
